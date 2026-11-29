@@ -54,7 +54,7 @@ with sync_playwright() as p:
     # 폰 화면
     m = pg
     m.set_viewport_size({'width': 390, 'height': 844})
-    m.goto('http://localhost:8765/index.html')
+    m.goto(f'http://localhost:{PORT}/index.html')
     m.fill('input[name=pin]', '2580'); m.click('button[type=submit]')
     m.wait_for_selector('.shell')
     m.click('nav button[data-view=home]')

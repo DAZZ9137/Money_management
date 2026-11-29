@@ -8,7 +8,11 @@ const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 
 const Drive = {
-  token: null, exp: 0, client: null,
+  token: null, exp: 0, client: null, user: '', hint: null,
+
+  useUser(id, hint) { this.forget(); this.user = id; this.hint = hint || null; },
+  forget() { this.token = null; this.exp = 0; },
+  tokenKey() { return `sa-drive-token:${this.user}`; },
 
   clientId() {
     try { return GOOGLE_CLIENT_ID || localStorage.getItem('sa-client-id') || ''; } catch { return GOOGLE_CLIENT_ID; }
@@ -17,12 +21,12 @@ const Drive = {
 
   restoreToken() {
     try {
-      const t = JSON.parse(sessionStorage.getItem('sa-drive-token') || 'null');
+      const t = JSON.parse(sessionStorage.getItem(this.tokenKey()) || 'null');
       if (t && t.exp > Date.now() + 60000) { this.token = t.token; this.exp = t.exp; }
     } catch {}
   },
   hasToken() { return !!this.token && this.exp > Date.now() + 60000; },
-  dropToken() { this.token = null; this.exp = 0; try { sessionStorage.removeItem('sa-drive-token'); } catch {} },
+  dropToken() { this.forget(); try { sessionStorage.removeItem(this.tokenKey()); } catch {} },
 
   loadGis() {
     if (window.google?.accounts?.oauth2) return Promise.resolve();
@@ -39,7 +43,7 @@ const Drive = {
   },
 
   /** 반드시 버튼 클릭 처리 안에서 호출(팝업 차단 방지). */
-  requestToken({ consent = false } = {}) {
+  requestToken({ consent = false, choose = false } = {}) {
     return new Promise((resolve, reject) => {
       const id = this.clientId();
       if (!id) return reject(new Error('구글 OAuth 클라이언트 ID가 설정되지 않았습니다.'));
@@ -51,11 +55,14 @@ const Drive = {
         if (r.error) return reject(new Error(r.error === 'access_denied' ? '구글 드라이브 접근을 허용하지 않았습니다.' : `구글 로그인 실패: ${r.error}`));
         this.token = r.access_token;
         this.exp = Date.now() + (Number(r.expires_in) || 3600) * 1000;
-        try { sessionStorage.setItem('sa-drive-token', JSON.stringify({ token: this.token, exp: this.exp })); } catch {}
+        try { sessionStorage.setItem(this.tokenKey(), JSON.stringify({ token: this.token, exp: this.exp })); } catch {}
         resolve();
       };
       this.client.error_callback = (e) => reject(new Error(e?.type === 'popup_closed' ? '로그인 창이 닫혔습니다.' : '구글 로그인 창을 열지 못했습니다. 팝업 차단을 확인하세요.'));
-      this.client.requestAccessToken({ prompt: consent ? 'consent' : '' });
+      // 처음 연결은 계정 선택 창을 띄우고, 이후에는 그 사람의 계정을 힌트로 넘겨 다른 사람 계정으로 잘못 로그인되지 않게 한다
+      const opt = { prompt: consent ? 'consent' : choose || !this.hint ? 'select_account' : '' };
+      if (this.hint && !choose) opt.login_hint = this.hint;
+      this.client.requestAccessToken(opt);
     });
   },
 
@@ -83,6 +90,7 @@ const Drive = {
     const j = await (await this.api(`${API}/files?q=${this.q(q)}&fields=files(id,modifiedTime)&orderBy=modifiedTime desc&spaces=drive`)).json();
     return j.files?.[0] || null;
   },
+  async email() { return (await (await this.api(`${API}/about?fields=user(emailAddress)`)).json()).user?.emailAddress || ''; },
   async meta(id) { return (await this.api(`${API}/files/${id}?fields=id,modifiedTime,trashed`)).json(); },
   async download(id) { return (await this.api(`${API}/files/${id}?alt=media`)).json(); },
   async create(folderId, name, obj) {

@@ -1,6 +1,6 @@
 // 셀프자산관리 UI — 1단계: PIN 잠금, 엑셀 불러오기, 기기 저장(암호화), 백업, 홈·소비·거래·데이터 화면
 
-const APP_VERSION = '0.2.2';
+const APP_VERSION = '0.3.0';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><rect x="104" y="292" width="72" height="120" rx="20" fill="#f6f5f2" opacity=".55"/><rect x="220" y="220" width="72" height="192" rx="20" fill="#f6f5f2" opacity=".8"/><rect x="336" y="140" width="72" height="272" rx="20" fill="#f6f5f2"/><circle cx="372" cy="92" r="30" fill="#f2c14e"/></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -72,6 +72,7 @@ const S = {
   ui: { month: null, spendMonth: null, cat: null, txMonth: '', txType: '', txQuery: '', txLimit: 200 },
   pendingImport: null,
   failCount: 0, lockedUntil: 0, hiddenAt: 0,
+  users: [], uid: null, lockMode: 'unlock',
 };
 
 const emptyStore = (owner) => ({ meta: { schema: 1, owner, createdAt: new Date().toISOString(), savedAt: null, saveCount: 0, appVersion: APP_VERSION }, transactions: [], flags: {}, imports: [] });
@@ -80,7 +81,7 @@ async function persist() {
   S.store.meta.savedAt = new Date().toISOString();
   S.store.meta.saveCount = (S.store.meta.saveCount || 0) + 1;
   S.store.meta.appVersion = APP_VERSION;
-  await DB.set('vault', await encryptJson(S.key, S.salt, S.store));
+  await DB.set(kV(), await encryptJson(S.key, S.salt, S.store));
   await Sync.afterLocalSave();
 }
 
@@ -90,7 +91,7 @@ const Sync = {
   state: 'off', msg: '', remote: null,
   connected: () => !!S.profile?.drive?.fileId,
   viewOnly: () => !!S.profile?.viewOnly,
-  async saveProfile() { await DB.set('profile', S.profile); },
+  async saveProfile() { await DB.set(kP(), S.profile); },
   set(state, msg = '') { this.state = state; this.msg = msg; const el = $('#sync-line'); if (el) el.outerHTML = syncLine(); bindSyncLine(); },
   async envelope() {
     return { app: 'jasan-app', kind: 'drive', owner: S.store.meta.owner, savedAt: S.store.meta.savedAt, vault: await encryptJson(S.key, S.salt, S.store) };
@@ -152,7 +153,7 @@ const Sync = {
     const data = await decryptJson(key, doc.vault);
     data.meta.owner = S.store.meta.owner;
     S.store = data; S.key = key; S.salt = salt;
-    await DB.set('vault', await encryptJson(S.key, S.salt, S.store));
+    await DB.set(kV(), await encryptJson(S.key, S.salt, S.store));
     Object.assign(S.profile.drive, { lastRemoteTime: modifiedTime, dirty: false, lastSync: new Date().toISOString() });
     await this.saveProfile();
     this.remote = null;
@@ -163,9 +164,13 @@ const Sync = {
   },
   async connect() {
     this.set('busy', '드라이브 연결 중…');
+    const email = await Drive.email();
+    const other = await otherUserWithEmail(email);
+    if (other) throw new Error(`${email} 계정은 이 기기의 ${other} 사용자가 이미 쓰고 있습니다. ${S.store.meta.owner}의 구글 계정으로 다시 연결하세요.`);
     const name = `${S.store.meta.owner}.json`;
     const f = await Drive.findFile(name);
-    S.profile.drive = { fileName: name, fileId: f?.id || null, lastRemoteTime: null, dirty: false, lastSync: null };
+    S.profile.drive = { fileName: name, email, fileId: f?.id || null, lastRemoteTime: null, dirty: false, lastSync: null };
+    Drive.hint = email;
     if (!f) {
       const folderId = await Drive.ensureFolder();
       const r = await Drive.create(folderId, name, await this.envelope());
@@ -194,9 +199,25 @@ const Sync = {
 /** 버튼 클릭 안에서: 필요하면 구글 로그인 후 작업 실행 */
 async function withDrive(fn, { consent = false } = {}) {
   try {
-    if (!Drive.hasToken() || consent) await Drive.requestToken({ consent });
+    if (!Drive.hasToken() || consent) {
+      await Drive.requestToken({ consent, choose: !Sync.connected() });
+      const want = S.profile?.drive?.email;
+      if (want) {
+        const got = await Drive.email();
+        if (got !== want) { Drive.dropToken(); throw new Error(`${got} 계정으로 로그인했습니다. ${S.store.meta.owner}의 계정(${want})으로 다시 로그인하세요.`); }
+      }
+    }
     await fn();
   } catch (e) { Sync.fail(e); toast(e.message || '동기화 실패', 'error'); }
+}
+
+async function otherUserWithEmail(email) {
+  for (const u of S.users) {
+    if (u.id === S.uid) continue;
+    const p = await DB.get(kP(u.id));
+    if (p?.drive?.email && p.drive.email === email) return u.owner;
+  }
+  return null;
 }
 
 function syncLine() {
@@ -215,8 +236,27 @@ function bindSyncLine() {
   };
 }
 
+// ───────── 사용자 (한 브라우저에 여러 명: users, profile:<id>, vault:<id>) ─────────
+function kV(id = S.uid) { return `vault:${id}`; }
+function kP(id = S.uid) { return `profile:${id}`; }
+async function saveUsers() { await DB.set('users', S.users); try { localStorage.setItem('sa-last-user', S.uid || ''); } catch {} }
+async function loadUsers() {
+  const users = (await DB.get('users')) || [];
+  // v0.2.2 이전(한 브라우저 한 명) 데이터를 첫 사용자로 옮긴다
+  const lp = await DB.get('profile'), lv = await DB.get('vault');
+  if (lp && lv && !users.some((u) => u.owner === lp.owner)) {
+    const id = 'u' + Date.now().toString(36);
+    users.push({ id, owner: lp.owner, createdAt: lp.createdAt || new Date().toISOString() });
+    await DB.set(kP(id), lp); await DB.set(kV(id), lv); await DB.set('users', users);
+    try { const t = sessionStorage.getItem('sa-drive-token'); if (t) sessionStorage.setItem(`sa-drive-token:${id}`, t); } catch {}
+  }
+  if (lp || lv) { await DB.del('profile'); await DB.del('vault'); }
+  S.users = users;
+}
+
 function lock() {
-  S.key = null; S.store = null; S.pendingImport = null;
+  S.key = null; S.store = null; S.profile = null; S.pendingImport = null;
+  Drive.forget(); Sync.state = 'off'; Sync.remote = null; S.lockMode = 'unlock';
   renderLock();
 }
 
@@ -228,62 +268,84 @@ document.addEventListener('visibilitychange', () => {
 // ───────── 잠금 화면 ─────────
 function renderLock() {
   document.body.classList.add('locked');
-  const first = !S.profile;
+  const adding = !S.users.length || S.lockMode === 'add';
+  let last = ''; try { last = localStorage.getItem('sa-last-user') || ''; } catch {}
+  if (!S.users.some((u) => u.id === S.uid)) S.uid = S.users.some((u) => u.id === last) ? last : S.users[0]?.id || null;
+  const cur = S.users.find((u) => u.id === S.uid);
+  const taken = S.users.map((u) => u.owner);
+  const names = ['DAZZ', 'LaLa'].filter((n) => !taken.includes(n));
   $('#root').innerHTML = `
   <div class="lock">
     <div class="lock-card">
       <div class="brand">${LOGO} 셀프자산관리</div>
-      ${first ? `
-        <h1>처음 설정</h1>
-        <p class="muted">이 기기에 저장되는 데이터는 PIN으로 암호화됩니다. PIN을 잊으면 백업 파일 없이는 복구할 수 없습니다.</p>
+      ${adding ? `
+        <h1>${S.users.length ? '사용자 추가' : '처음 설정'}</h1>
+        <p class="muted">사용자마다 데이터가 따로 저장되고, 각자의 PIN으로 암호화됩니다. PIN을 잊으면 백업 파일이나 구글드라이브 없이는 복구할 수 없습니다.</p>
         <form id="setup">
-          <label>사용자<select name="owner"><option>DAZZ</option><option>LaLa</option><option value="__custom">직접 입력</option></select></label>
-          <label class="custom hidden">이름<input name="custom" maxlength="10" autocomplete="off"></label>
+          <label>사용자<select name="owner">${names.map((n) => `<option>${n}</option>`).join('')}<option value="__custom">직접 입력</option></select></label>
+          <label class="custom ${names.length ? 'hidden' : ''}">이름<input name="custom" maxlength="10" autocomplete="off"></label>
           <label>PIN (숫자 4~8자리)<input name="pin" type="password" inputmode="numeric" pattern="\\d{4,8}" required autocomplete="new-password"></label>
           <label>PIN 확인<input name="pin2" type="password" inputmode="numeric" pattern="\\d{4,8}" required autocomplete="new-password"></label>
-          <button class="primary" type="submit">시작하기</button>
+          <div class="row"><button class="primary" type="submit">시작하기</button>${S.users.length ? '<button type="button" class="ghost" id="add-cancel">취소</button>' : ''}</div>
         </form>` : `
-        <h1>${esc(S.profile.owner)}님의 자산관리</h1>
-        <p class="muted">PIN을 입력해 잠금을 해제하세요.</p>
+        <div class="users">${S.users.map((u) => `<button type="button" class="user-chip ${u.id === S.uid ? 'on' : ''}" data-id="${u.id}">${esc(u.owner)}</button>`).join('')}<button type="button" class="user-chip add" id="add-user">+ 사용자 추가</button></div>
+        <h1>${esc(cur.owner)}님의 자산관리</h1>
         <form id="unlock">
-          <label>PIN<input name="pin" type="password" inputmode="numeric" required autofocus autocomplete="current-password"></label>
+          <label>PIN<input name="pin" type="password" inputmode="numeric" required autocomplete="current-password"></label>
           <button class="primary" type="submit">열기</button>
         </form>
-        <button class="link danger" id="reset-device">PIN을 잊었어요 (이 기기 데이터 삭제)</button>`}
-      <p class="ver">v${APP_VERSION} · 데이터는 이 기기에만 저장됩니다</p>
+        <button class="link danger" id="reset-user">PIN을 잊었어요 (${esc(cur.owner)} 데이터만 이 기기에서 삭제)</button>`}
+      <p class="ver">v${APP_VERSION} · 데이터는 이 기기와 본인 구글드라이브에만 저장됩니다</p>
     </div>
   </div>`;
-  if (first) {
+  if (adding) {
     const f = $('#setup');
+    if (!names.length) f.owner.value = '__custom';
     f.owner.onchange = () => $('.custom', f).classList.toggle('hidden', f.owner.value !== '__custom');
+    if ($('#add-cancel')) $('#add-cancel').onclick = () => { S.lockMode = 'unlock'; renderLock(); };
     f.onsubmit = async (e) => {
       e.preventDefault();
       const owner = f.owner.value === '__custom' ? f.custom.value.trim() : f.owner.value;
       if (!owner) return toast('이름을 입력하세요.', 'error');
+      if (taken.includes(owner)) return toast('이미 있는 사용자 이름입니다.', 'error');
       if (!/^\d{4,8}$/.test(f.pin.value)) return toast('PIN은 숫자 4~8자리입니다.', 'error');
       if (f.pin.value !== f.pin2.value) return toast('PIN이 서로 다릅니다.', 'error');
+      const id = 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+      S.users.push({ id, owner, createdAt: new Date().toISOString() });
+      S.uid = id; await saveUsers();
       S.salt = crypto.getRandomValues(new Uint8Array(16));
       S.key = await deriveKey(f.pin.value, S.salt);
       S.profile = { owner, createdAt: new Date().toISOString() };
       S.store = emptyStore(owner);
-      await DB.set('profile', S.profile);
+      Drive.useUser(id, null);
+      await DB.set(kP(), S.profile);
       await persist();
-      S.view = 'data';
+      S.lockMode = 'unlock'; S.view = 'data';
       renderApp();
-      toast('설정을 마쳤습니다. 편한가계부 엑셀을 불러오세요.', 'ok');
+      toast(`${owner} 사용자를 만들었습니다. 엑셀을 불러오거나 백업·드라이브에서 가져오세요.`, 'ok');
     };
   } else {
+    $('.users').onclick = (e) => {
+      const b = e.target.closest('.user-chip');
+      if (!b) return;
+      if (b.id === 'add-user') { S.lockMode = 'add'; return renderLock(); }
+      S.uid = b.dataset.id; S.failCount = 0; renderLock();
+    };
     const f = $('#unlock');
     f.pin.focus();
     f.onsubmit = async (e) => {
       e.preventDefault();
       if (Date.now() < S.lockedUntil) return toast(`잠시 후 다시 시도하세요 (${Math.ceil((S.lockedUntil - Date.now()) / 1000)}초).`, 'error');
-      const vault = await DB.get('vault');
+      const vault = await DB.get(kV());
       try {
         const salt = unb64(vault.salt);
         const key = await deriveKey(f.pin.value, salt);
         S.store = await decryptJson(key, vault);
         S.key = key; S.salt = salt; S.failCount = 0;
+        S.profile = (await DB.get(kP())) || { owner: cur.owner, createdAt: cur.createdAt };
+        Drive.useUser(S.uid, S.profile.drive?.email || null);
+        await saveUsers();
+        S.ui = { ...S.ui, month: null, spendMonth: null, cat: null, txMonth: '', txQuery: '', txType: '' };
         renderApp();
         Sync.onUnlock();
       } catch {
@@ -293,12 +355,20 @@ function renderLock() {
         f.pin.value = ''; f.pin.focus();
       }
     };
-    $('#reset-device').onclick = async () => {
-      if (!confirm('이 기기에 저장된 자산관리 데이터를 모두 지웁니다. 백업 파일이 있으면 다시 불러올 수 있습니다. 계속할까요?')) return;
-      await DB.del('vault'); await DB.del('profile');
-      S.profile = null; renderLock();
+    $('#reset-user').onclick = async () => {
+      if (!confirm(`${cur.owner}의 데이터를 이 기기에서 지웁니다. 다른 사용자 데이터와 구글드라이브 파일은 그대로입니다. 계속할까요?`)) return;
+      await removeCurrentUser();
     };
   }
+}
+async function removeCurrentUser() {
+  const id = S.uid;
+  await DB.del(kV(id)); await DB.del(kP(id));
+  try { sessionStorage.removeItem(`sa-drive-token:${id}`); } catch {}
+  S.users = S.users.filter((u) => u.id !== id);
+  S.uid = S.users[0]?.id || null;
+  await saveUsers();
+  lock();
 }
 
 // ───────── 차트 (SVG) ─────────
@@ -358,7 +428,7 @@ function renderApp() {
       <div class="side-foot">
         ${window.innerWidth >= 860 ? syncLine() : ''}
         ${Sync.viewOnly() ? '<div class="small muted">조회 전용 기기</div>' : ''}
-        <button id="lock-btn" class="ghost">잠그기</button>
+        <div class="row tight"><button id="switch-btn" class="ghost">사용자 전환</button><button id="lock-btn" class="ghost">잠그기</button></div>
         <div class="muted small">마지막 저장 ${S.store.meta.savedAt ? new Date(S.store.meta.savedAt).toLocaleString('ko-KR') : '-'}</div>
       </div>
     </aside>
@@ -366,6 +436,7 @@ function renderApp() {
   </div>`;
   $('.side nav').onclick = (e) => { const b = e.target.closest('[data-view]'); if (b) { S.view = b.dataset.view; renderApp(); } };
   $('#lock-btn').onclick = lock;
+  $('#switch-btn').onclick = lock;
   bindSyncLine();
   const main = $('#main');
   ({ home: viewHome, spend: viewSpend, tx: viewTx, data: viewData })[S.view](main, months);
@@ -557,7 +628,7 @@ function bindDriveCard() {
     catch { toast('PIN이 맞지 않습니다.', 'error'); }
   };
   const vo = $('#view-only');
-  vo.onchange = async () => { S.profile.viewOnly = vo.checked; await DB.set('profile', S.profile); renderApp(); };
+  vo.onchange = async () => { S.profile.viewOnly = vo.checked; await DB.set(kP(), S.profile); renderApp(); };
 }
 
 function viewData(main) {
@@ -616,7 +687,7 @@ function viewData(main) {
         <button>변경</button>
       </form>
       <h2 class="mt">초기화</h2>
-      <div class="row"><button class="danger" id="wipe-tx">거래 내역만 모두 지우기</button><button class="danger" id="wipe-all">이 기기 데이터 전체 삭제</button></div>
+      <div class="row"><button class="danger" id="wipe-tx">거래 내역만 모두 지우기</button><button class="danger" id="wipe-all">이 기기에서 ${esc(st.meta.owner)} 데이터 삭제</button></div>
       <p class="muted small">앱 버전 ${APP_VERSION} · 사용자 ${esc(st.meta.owner)} · 저장 ${st.meta.saveCount}회</p>
     </section>
   </div>`;
@@ -685,8 +756,8 @@ function viewData(main) {
     st.transactions = []; st.flags = {}; st.imports = []; await persist(); renderApp();
   };
   $('#wipe-all').onclick = async () => {
-    if (!confirm('이 기기의 자산관리 데이터와 PIN 설정을 모두 지웁니다. 백업 파일이 없으면 되돌릴 수 없습니다. 계속할까요?')) return;
-    await DB.del('vault'); await DB.del('profile'); S.profile = null; lock();
+    if (!confirm(`이 기기에서 ${st.meta.owner}의 데이터와 PIN 설정을 지웁니다. 다른 사용자와 구글드라이브 파일은 그대로입니다. 계속할까요?`)) return;
+    await removeCurrentUser();
   };
 }
 
@@ -699,8 +770,7 @@ window.addEventListener('resize', () => { const n = window.innerWidth < 860; if 
     $('#root').innerHTML = '<div class="lock"><div class="lock-card"><h1>지원하지 않는 브라우저</h1><p>최신 Chrome, Edge, Safari에서 열어 주세요.</p></div></div>';
     return;
   }
-  try { S.profile = (await DB.get('profile')) || null; if (S.profile && !(await DB.get('vault'))) S.profile = null; }
-  catch { S.profile = null; }
+  try { await loadUsers(); } catch { S.users = []; }
   renderLock();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('sw.js').catch(() => {});

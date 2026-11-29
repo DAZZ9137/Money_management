@@ -21,6 +21,8 @@ def handle(route, request):
     with lock:
         def ok(obj, raw=False):
             route.fulfill(status=200, content_type='application/json', body=obj if raw else json.dumps(obj))
+        if path == '/drive/v3/about':
+            return ok({'user': {'emailAddress': 'lala@example.com'}})
         mm = re.match(r'^/(upload/)?drive/v3/files/?([^/]*)$', path)
         fid = mm.group(2) if mm else ''
         log.append(f'{m} {path} {q.get("uploadType", [""])[0]}')

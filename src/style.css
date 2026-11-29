@@ -142,3 +142,11 @@ details summary { cursor: pointer; color: var(--c-accent); margin: 8px 0; }
 .choose p { margin: 0 0 8px; }
 label.check { display: flex; gap: 8px; align-items: center; margin-top: 14px; color: var(--ink); }
 @media (max-width: 860px) { .side-foot .small { display: none; } .mobile-sync { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; } }
+
+/* 사용자 선택 */
+.users { display: flex; flex-wrap: wrap; gap: 8px; }
+.user-chip { border-radius: 999px; padding: 7px 14px; }
+.user-chip.on { background: var(--brand); color: #fff; border-color: var(--brand); font-weight: 600; }
+.user-chip.add { color: var(--ink2); border-style: dashed; }
+.row.tight { gap: 6px; }
+.row.tight button { flex: 1; justify-content: center; padding: 8px 6px; }
