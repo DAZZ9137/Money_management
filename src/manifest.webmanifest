@@ -1,6 +1,6 @@
 {
-  "name": "자산관리앱",
-  "short_name": "자산관리",
+  "name": "셀프자산관리",
+  "short_name": "셀프자산관리",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

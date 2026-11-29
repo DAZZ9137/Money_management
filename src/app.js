@@ -1,6 +1,6 @@
-// 자산관리앱 UI — 1단계: PIN 잠금, 엑셀 불러오기, 기기 저장(암호화), 백업, 홈·소비·거래·데이터 화면
+// 셀프자산관리 UI — 1단계: PIN 잠금, 엑셀 불러오기, 기기 저장(암호화), 백업, 홈·소비·거래·데이터 화면
 
-const APP_VERSION = '0.1.0';
+const APP_VERSION = '0.1.1';
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
 
@@ -99,12 +99,12 @@ function renderLock() {
   $('#root').innerHTML = `
   <div class="lock">
     <div class="lock-card">
-      <div class="brand"><span class="logo">₩</span> 자산관리앱</div>
+      <div class="brand"><span class="logo">₩</span> 셀프자산관리</div>
       ${first ? `
         <h1>처음 설정</h1>
         <p class="muted">이 기기에 저장되는 데이터는 PIN으로 암호화됩니다. PIN을 잊으면 백업 파일 없이는 복구할 수 없습니다.</p>
         <form id="setup">
-          <label>사용자<select name="owner"><option>밍</option><option>진</option><option value="__custom">직접 입력</option></select></label>
+          <label>사용자<select name="owner"><option>DAZZ</option><option>LaLa</option><option value="__custom">직접 입력</option></select></label>
           <label class="custom hidden">이름<input name="custom" maxlength="10" autocomplete="off"></label>
           <label>PIN (숫자 4~8자리)<input name="pin" type="password" inputmode="numeric" pattern="\\d{4,8}" required autocomplete="new-password"></label>
           <label>PIN 확인<input name="pin2" type="password" inputmode="numeric" pattern="\\d{4,8}" required autocomplete="new-password"></label>
@@ -218,7 +218,7 @@ function renderApp() {
   $('#root').innerHTML = `
   <div class="shell">
     <aside class="side">
-      <div class="brand"><span class="logo">₩</span> 자산관리앱</div>
+      <div class="brand"><span class="logo">₩</span> 셀프자산관리</div>
       <div class="who">${esc(S.store.meta.owner)}</div>
       <nav>${NAV.map(([k, l]) => `<button data-view="${k}" class="${S.view === k ? 'on' : ''}">${l}</button>`).join('')}</nav>
       <div class="side-foot">
@@ -457,7 +457,7 @@ function viewData(main) {
   $('#bk-out').onclick = async () => {
     const vault = await encryptJson(S.key, S.salt, st);
     const blob = new Blob([JSON.stringify({ app: 'jasan-app', kind: 'backup', owner: st.meta.owner, exportedAt: new Date().toISOString(), vault })], { type: 'application/json' });
-    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `자산관리앱_백업_${st.meta.owner}_${today()}.json` });
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `셀프자산관리_백업_${st.meta.owner}_${today()}.json` });
     a.click(); URL.revokeObjectURL(a.href);
   };
   let pendingBackup = null;
@@ -467,7 +467,7 @@ function viewData(main) {
       if (j.app !== 'jasan-app' || !j.vault) throw new Error();
       pendingBackup = j; $('#bk-pin').classList.remove('hidden'); $('#bk-pin').pin.focus();
       toast(`${j.owner}님의 백업 (${new Date(j.exportedAt).toLocaleString('ko-KR')})입니다. 그 시점의 PIN을 입력하세요.`);
-    } catch { toast('자산관리앱 백업 파일이 아닙니다.', 'error'); }
+    } catch { toast('셀프자산관리 백업 파일이 아닙니다.', 'error'); }
   };
   $('#bk-pin').onsubmit = async (e) => {
     e.preventDefault();
