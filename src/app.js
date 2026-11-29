@@ -1,6 +1,6 @@
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.6.0';
+const APP_VERSION = '0.7.0';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><rect x="104" y="292" width="72" height="120" rx="20" fill="#f6f5f2" opacity=".55"/><rect x="220" y="220" width="72" height="192" rx="20" fill="#f6f5f2" opacity=".8"/><rect x="336" y="140" width="72" height="272" rx="20" fill="#f6f5f2"/><circle cx="372" cy="92" r="30" fill="#f2c14e"/></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -386,8 +386,8 @@ function niceStep(max) {
   const p = Math.pow(10, Math.floor(Math.log10(raw || 1)));
   return [1, 2, 2.5, 5, 10].map((m) => m * p).find((s) => s >= raw) || p * 10;
 }
-function barChart({ labels, series, height = 240, onClick }) {
-  const narrow = window.innerWidth < 860;
+function barChart({ labels, series, height = 240, onClick, compact = false }) {
+  const narrow = window.innerWidth < 860 || compact;
   const W = narrow ? 400 : 760, H = narrow ? Math.round(height * 0.8) : height, L = narrow ? 44 : 56, R = 8, T = 16, B = 34;
   const max = Math.max(1, ...series.flatMap((s) => s.values));
   const step = niceStep(max), top = Math.ceil(max / step) * step;
@@ -444,12 +444,16 @@ function renderApp() {
         <button id="lock-btn" class="ghost sm" title="잠그기">잠금</button>
       </div>
     </header>
-    <main id="main"></main>
+    <div class="body ${st.transactions.length || st.snapshots.length ? 'with-pane' : ''}">
+      ${st.transactions.length || st.snapshots.length ? `<aside class="pane">${summaryPane()}</aside>` : ''}
+      <main id="main"></main>
+    </div>
   </div>`;
   $('.tabs').onclick = (e) => { const b = e.target.closest('[data-view]'); if (b) { S.view = b.dataset.view; renderApp(); window.scrollTo(0, 0); } };
   $('#lock-btn').onclick = lock;
   $('#switch-btn').onclick = lock;
   bindSyncLine();
+  bindPane();
   const main = $('#main');
   ({ home: viewHome, spend: viewSpend, asset: viewAsset, invest: viewInvest, tx: viewTx, review: viewReview, outlook: viewOutlook, data: viewData })[S.view](main, months);
 }
@@ -503,7 +507,6 @@ function viewHome(main, months) {
   const incSubs = S.ui.incCat ? incomeBySub(S.store.transactions, S.ui.month, S.ui.incCat, S.store.flags) : [];
   main.innerHTML = `
   <header class="page-head"><h1>홈</h1>${monthSelect('m-home', months, S.ui.month)}</header>
-  ${S.store.snapshots.length ? valCard : ''}
   <section class="kpis">
     <div class="kpi"><div class="k-label">수입</div><div class="k-val">${won(cur.income)}</div>${delta(cur.income, prev?.income)}</div>
     <div class="kpi"><div class="k-label">지출</div><div class="k-val">${won(cur.expense)}</div>${delta(cur.expense, prev?.expense, { goodUp: false })}</div>
@@ -558,15 +561,19 @@ function viewSpend(main, months) {
     <section class="card">
       ${cat ? `
       <h2>${esc(cat)} · 최근 12개월 추이 <span class="muted small">월평균 ${won(avg)}</span></h2>
-      ${barChart({ labels: trend.map((r) => `${+r.month.slice(5)}월`), series: [{ name: cat, values: trend.map((r) => r.amount), color: 'var(--c-accent)' }], height: 200 })}
+      ${barChart({ labels: trend.map((r) => `${+r.month.slice(5)}월`), series: [{ name: cat, values: trend.map((r) => r.amount), color: 'var(--c-accent)' }], height: 220, compact: true })}
+      ${spendGuideNote(cat)}
       <h2 class="mt">${esc(cat)} · 소분류</h2>${hbars(subs)}
       <h2 class="mt">${esc(cat)} · 가맹점·내용 상위</h2>
       <table class="tbl"><thead><tr><th>내용</th><th class="r">횟수</th><th class="r">금액</th></tr></thead>
       <tbody>${merchants.map((x) => `<tr><td>${esc(x.name)}</td><td class="r">${x.count}</td><td class="r">${won(x.amount)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">지출 내역이 없습니다.</p>'}
     </section>
-  </div>`;
+  </div>
+  ${spendTrendsHtml(months)}`;
   $('#m-spend').onchange = (e) => { S.ui.spendMonth = e.target.value; renderApp(); };
   main.querySelector('.hbars').onclick = (e) => { const b = e.target.closest('.hbar'); if (b) { S.ui.cat = b.dataset.name; renderApp(); } };
+  bindSpendTrends();
+  if ($('#go-guide')) $('#go-guide').onclick = (e) => { S.ui.gCat = e.target.dataset.g; S.ui.rvMode = 'guide'; S.view = 'review'; renderApp(); window.scrollTo(0, 0); };
 }
 
 // ───────── 자산 (평가액 시트 기준) ─────────
@@ -577,9 +584,9 @@ function noValuations(main, title) {
   <button class="primary" id="go-data">설정으로 가기</button></section>`;
   $('#go-data').onclick = () => { S.view = 'data'; renderApp(); };
 }
-function signedBars(items) {
+function signedBars(items, { invert = false } = {}) {
   const max = Math.max(1, ...items.map((i) => Math.abs(i.value || 0)));
-  return `<div class="sbars">${items.map((i) => `<div class="sbar"><span class="sb-name">${esc(i.name)}</span><span class="sb-track"><span class="sb-mid"></span>${i.value == null ? '' : `<span class="sb-fill ${i.value < 0 ? 'neg' : 'pos'}" style="${i.value < 0 ? 'right:50%' : 'left:50%'};width:${(Math.abs(i.value) / max) * 50}%"></span>`}</span><span class="sb-val ${i.value < 0 ? 'neg' : ''}">${i.value == null ? '계산 불가' : `${i.value > 0 ? '+' : ''}${i.value.toFixed(2)}%`}</span></div>`).join('')}</div>`;
+  return `<div class="sbars">${items.map((i) => `<div class="sbar"><span class="sb-name">${esc(i.name)}</span><span class="sb-track"><span class="sb-mid"></span>${i.value == null ? '' : `<span class="sb-fill ${(invert ? i.value > 0 : i.value < 0) ? 'neg' : 'pos'}" style="${i.value < 0 ? 'right:50%' : 'left:50%'};width:${(Math.abs(i.value) / max) * 50}%"></span>`}</span><span class="sb-val ${(invert ? i.value > 0 : i.value < 0) ? 'neg' : ''}">${i.value == null ? '계산 불가' : `${i.value > 0 ? '+' : ''}${i.value.toFixed(2)}%`}</span></div>`).join('')}</div>`;
 }
 function valDateSelect(id, dates) {
   if (!S.ui.valDate || !dates.includes(S.ui.valDate)) S.ui.valDate = dates.at(-1);

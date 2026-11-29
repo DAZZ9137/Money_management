@@ -831,3 +831,75 @@ export function ledgerMonthly(rows) {
   }
   return [...g.values()].sort((a, b) => a.month.localeCompare(b.month));
 }
+
+// ───────── 편한가계부 ↔ 뱅샐 분류 대응 (같은 거래를 금액·날짜로 맞춤) ─────────
+/**
+ * txs: 편한가계부 거래, rows: 뱅샐 가계부. 겹치는 기간에서 같은 금액·방향·±2일인 거래를 1:1로 맞춘다.
+ * 반환: { from, to, matched, total, groups[{type, cat, amount, count, matched, subs[], bs[{key,t,c,count,amount}], advice, level}] }
+ */
+export function crossMapCategories(txs, rows) {
+  if (!rows.length) return { groups: [], matched: 0, total: 0 };
+  const from = rows[0].d.slice(0, 10), to = rows.at(-1).d.slice(0, 10);
+  const pool = new Map();
+  for (const r of rows) { const k = Math.round(Math.abs(r.a)); if (!pool.has(k)) pool.set(k, []); pool.get(k).push(r); }
+  const used = new Set();
+  const inRange = txs.filter((t) => t.date.slice(0, 10) >= from && t.date.slice(0, 10) <= to && (t.type === '수입' || t.type === '지출' || t.type.includes('이체')));
+  const pairs = [];
+  for (const t of inRange) {
+    const sign = t.type === '수입' ? 1 : -1;
+    const day = dayNum(t.date);
+    let best = null, bd = 9;
+    for (const r of pool.get(Math.round(t.amount)) || []) {
+      if (used.has(r.id) || Math.sign(r.a) !== sign) continue;
+      const dd = Math.abs(dayNum(r.d) - day);
+      if (dd <= 2 && dd < bd) { best = r; bd = dd; }
+    }
+    if (best) used.add(best.id);
+    pairs.push([t, best]);
+  }
+  const typeName = (t) => (t.type.includes('이체') ? '이체' : t.type);
+  const bsCats = new Set(rows.filter((r) => r.t === '지출' && r.c !== '미분류').map((r) => r.c));
+  const g = new Map();
+  for (const [t, r] of pairs) {
+    const k = `${typeName(t)}␟${typeName(t) === '이체' ? '내 계좌·기타 이체' : t.category}`;
+    if (!g.has(k)) g.set(k, { type: typeName(t), cat: typeName(t) === '이체' ? '내 계좌·기타 이체' : t.category, amount: 0, count: 0, matched: 0, subs: new Map(), bs: new Map(), examples: [] });
+    const o = g.get(k);
+    o.amount += t.amount; o.count++;
+    if (typeName(t) !== '이체') {
+      const sb = o.subs.get(t.subcategory) || { name: t.subcategory, amount: 0, bs: new Map() };
+      sb.amount += t.amount; if (r) sb.bs.set(`${r.t}/${r.c}`, (sb.bs.get(`${r.t}/${r.c}`) || 0) + t.amount);
+      o.subs.set(t.subcategory, sb);
+    }
+    if (r) {
+      o.matched++;
+      const bk = `${r.t}/${r.c}`;
+      const b = o.bs.get(bk) || { key: bk, t: r.t, c: r.c, count: 0, amount: 0 };
+      b.count++; b.amount += t.amount; o.bs.set(bk, b);
+      if (o.examples.length < 40 && r.t !== typeName(t)) o.examples.push({ d: t.date.slice(0, 10), n: t.description || r.n, a: t.amount, mine: `${t.category}/${t.subcategory}`, bs: bk });
+    }
+  }
+  const groups = [...g.values()].map((o) => {
+    const bs = [...o.bs.values()].sort((a, b) => b.amount - a.amount);
+    const mAmt = bs.reduce((s, b) => s + b.amount, 0);
+    const top = bs[0];
+    const sameType = bs.filter((b) => b.t === o.type).reduce((s, b) => s + b.amount, 0);
+    const wrongType = mAmt - sameType;
+    const subs = [...o.subs.values()].map((x) => ({ name: x.name, amount: x.amount, bsTop: [...x.bs.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '-' })).sort((a, b) => b.amount - a.amount);
+    const named = o.type === '수입' ? (/주수입|급여|월급/.test(o.cat) ? '급여' : /이자|금융/.test(o.cat) ? '금융수입' : '부수입') : bsCats.has(o.cat) ? o.cat : null;
+    const newCat = o.type === '지출' && !bsCats.has(o.cat) ? ` (편한가계부처럼 따로 보고 싶으면 뱅샐에 '${o.cat}' 분류를 새로 만들어 써도 됩니다)` : o.type === '수입' && named === '부수입' ? " (뱅샐 수입 분류에 '부수입'이 없으면 새로 만드세요)" : '';
+    let advice, level, target = null;
+    if (o.type === '이체') { advice = '편한가계부의 이체는 뱅샐에서도 이체로 두면 됩니다. 수입·지출 통계에 영향이 없습니다.'; level = 'ok'; }
+    else if (!o.matched) { advice = '뱅샐에서 같은 거래를 찾지 못했습니다. 현금이나 편한가계부에만 직접 입력한 거래로 보입니다. 뱅샐로 전환하면 뱅샐 앱에 직접 입력해야 합니다.'; level = 'warn'; }
+    else if (wrongType / mAmt > 0.3) {
+      const wt = bs.find((b) => b.t !== o.type);
+      target = named || (o.type === '지출' ? suggestBsCategory(o.cat) : '부수입');
+      advice = `뱅샐은 이 돈의 ${Math.round((wrongType / mAmt) * 100)}%를 '${wt.t}'(${wt.c})로 잡고 있습니다. 뱅샐에서 유형을 '${o.type}', 분류를 '${target}'로 바꿔야 편한가계부와 같아집니다.${newCat}`;
+      level = 'high';
+    } else if (top.amount / mAmt >= 0.7) { target = top.c; advice = top.c === '미분류' ? `뱅샐에서 대부분 '미분류'입니다. 분류를 '${suggestBsCategory(o.cat)}'로 지정하세요.` : `뱅샐은 대부분 '${top.c}'로 분류합니다. 그대로 쓰면 되고, 편한가계부 소분류(${subs.slice(0, 3).map((s) => s.name).join('·')})를 뱅샐 '${top.c}' 아래 소분류로 만들어 두면 같은 수준으로 볼 수 있습니다.`; level = top.c === '미분류' ? 'warn' : 'ok'; if (top.c === '미분류') target = suggestBsCategory(o.cat); }
+    else { target = named || bs.find((b) => b.c !== '미분류' && b.t === o.type)?.c || suggestBsCategory(o.cat); advice = `뱅샐에서는 ${bs.slice(0, 3).map((b) => `'${b.c}'`).join(', ')} 등으로 흩어져 있습니다. 편한가계부처럼 한 분류로 보려면 '${target}'로 통일하거나, 뱅샐에 '${o.cat}' 분류를 새로 만들어 모으세요.`; level = 'warn'; }
+    return { ...o, subs, bs, matchedPct: o.count ? (o.matched / o.count) * 100 : 0, wrongTypePct: mAmt ? (wrongType / mAmt) * 100 : 0, advice, level, target };
+  }).sort((a, b) => (a.type === b.type ? b.amount - a.amount : ['수입', '지출', '이체'].indexOf(a.type) - ['수입', '지출', '이체'].indexOf(b.type)));
+  return { from, to, groups, matched: pairs.filter((p) => p[1]).length, total: pairs.length };
+}
+const BS_CAT_HINT = [[/식|외식|간식|음료|카페/, '식사'], [/교통|차량|주유|주차/, '자동차'], [/주거|세금|금융|통신|공과/, '주거/통신'], [/보험/, '주거/통신'], [/건강|병원|약/, '의료/건강'], [/패션|미용|의류/, '의복/미용'], [/문화|여가|취미|여행/, '문화/여가'], [/교육|양육|강의/, '교육'], [/육아/, '육아'], [/생활|용품/, '생활'], [/경조|선물/, '경조사']];
+function suggestBsCategory(name) { const h = BS_CAT_HINT.find(([rx]) => rx.test(name)); return h ? h[1] : '생활'; }
