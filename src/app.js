@@ -1,6 +1,6 @@
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.8.1';
+const APP_VERSION = '0.8.2';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><rect x="104" y="292" width="72" height="120" rx="20" fill="#f6f5f2" opacity=".55"/><rect x="220" y="220" width="72" height="192" rx="20" fill="#f6f5f2" opacity=".8"/><rect x="336" y="140" width="72" height="272" rx="20" fill="#f6f5f2"/><circle cx="372" cy="92" r="30" fill="#f2c14e"/></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -250,7 +250,12 @@ function bindSyncLine() {
 // ───────── 사용자 (한 브라우저에 여러 명: users, profile:<id>, vault:<id>) ─────────
 function kV(id = S.uid) { return `vault:${id}`; }
 function kP(id = S.uid) { return `profile:${id}`; }
-async function saveUsers() { await DB.set('users', S.users); try { localStorage.setItem('sa-last-user', S.uid || ''); } catch {} }
+async function saveUsers() {
+  await DB.set('users', S.users);
+  try { localStorage.setItem('sa-last-user', S.uid || ''); } catch {}
+  // 브라우저가 localStorage를 지워도 남도록 IndexedDB에도 마지막 사용자를 적어 둔다
+  if (S.uid) { S.lastUser = { id: S.uid, at: new Date().toISOString() }; await DB.set('lastUser', S.lastUser); }
+}
 async function loadUsers() {
   const users = (await DB.get('users')) || [];
   // v0.2.2 이전(한 브라우저 한 명) 데이터를 첫 사용자로 옮긴다
@@ -263,6 +268,8 @@ async function loadUsers() {
   }
   if (lp || lv) { await DB.del('profile'); await DB.del('vault'); }
   S.users = users;
+  S.lastUser = (await DB.get('lastUser')) || null;
+  S.pinUser = (await DB.get('pinUser')) || null;
 }
 
 function lock() {
@@ -281,7 +288,10 @@ function renderLock() {
   document.body.classList.add('locked');
   const adding = !S.users.length || S.lockMode === 'add';
   let last = ''; try { last = localStorage.getItem('sa-last-user') || ''; } catch {}
-  if (!S.users.some((u) => u.id === S.uid)) S.uid = S.users.some((u) => u.id === last) ? last : S.users[0]?.id || null;
+  // 처음 고를 사용자: 이 기기 기본 사용자 → 마지막으로 연 사용자 → 첫 사용자
+  const has = (id) => id && S.users.some((u) => u.id === id);
+  if (!has(S.uid)) S.uid = [S.pinUser, last, S.lastUser?.id].find(has) || S.users[0]?.id || null;
+  const lastU = S.users.find((u) => u.id === (S.lastUser?.id || last));
   const cur = S.users.find((u) => u.id === S.uid);
   const taken = S.users.map((u) => u.owner);
   const names = ['DAZZ', 'LaLa'].filter((n) => !taken.includes(n));
@@ -301,9 +311,11 @@ function renderLock() {
         </form>` : `
         <div class="users">${S.users.map((u) => `<button type="button" class="user-chip ${u.id === S.uid ? 'on' : ''}" data-id="${u.id}">${esc(u.owner)}</button>`).join('')}<button type="button" class="user-chip add" id="add-user">+ 사용자 추가</button></div>
         <h1>${esc(cur.owner)}님의 자산관리</h1>
+        <p class="muted small last-login">${lastU ? `이 기기 마지막 로그인: <b>${esc(lastU.owner)}</b>${S.lastUser?.at ? ` · ${new Date(S.lastUser.at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}` : ''}</p>
         <form id="unlock">
           <label>PIN<input name="pin" type="password" inputmode="numeric" required autocomplete="current-password"></label>
           <button class="primary" type="submit">열기</button>
+          ${S.users.length > 1 ? `<label class="check inline"><input type="checkbox" id="pin-user" ${S.pinUser === cur.id ? 'checked' : ''}> 이 기기에서는 항상 ${esc(cur.owner)}(으)로 시작</label>` : ''}
         </form>
         <button class="link danger" id="reset-user">PIN을 잊었어요 (${esc(cur.owner)} 데이터만 이 기기에서 삭제)</button>`}
       <p class="ver">v${APP_VERSION} · 데이터는 이 기기와 본인 구글드라이브에만 저장됩니다</p>
@@ -344,6 +356,12 @@ function renderLock() {
     };
     const f = $('#unlock');
     f.pin.focus();
+    const pu = $('#pin-user');
+    if (pu) pu.onchange = async () => {
+      S.pinUser = pu.checked ? S.uid : null;
+      if (S.pinUser) await DB.set('pinUser', S.pinUser); else await DB.del('pinUser');
+      toast(pu.checked ? `이 기기에서는 ${cur.owner}(으)로 시작합니다.` : '마지막으로 연 사용자로 시작합니다.', 'ok');
+    };
     f.onsubmit = async (e) => {
       e.preventDefault();
       if (Date.now() < S.lockedUntil) return toast(`잠시 후 다시 시도하세요 (${Math.ceil((S.lockedUntil - Date.now()) / 1000)}초).`, 'error');
@@ -377,6 +395,7 @@ async function removeCurrentUser() {
   await DB.del(kV(id)); await DB.del(kP(id));
   try { sessionStorage.removeItem(`sa-drive-token:${id}`); } catch {}
   S.users = S.users.filter((u) => u.id !== id);
+  if (S.pinUser === id) { S.pinUser = null; await DB.del('pinUser'); }
   S.uid = S.users[0]?.id || null;
   await saveUsers();
   lock();
