@@ -1,6 +1,6 @@
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.8.3';
+const APP_VERSION = '0.8.4';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><rect x="104" y="292" width="72" height="120" rx="20" fill="#f6f5f2" opacity=".55"/><rect x="220" y="220" width="72" height="192" rx="20" fill="#f6f5f2" opacity=".8"/><rect x="336" y="140" width="72" height="272" rx="20" fill="#f6f5f2"/><circle cx="372" cy="92" r="30" fill="#f2c14e"/></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -31,6 +31,22 @@ function toast(msg, kind = 'info') {
   box.append(el);
   setTimeout(() => el.remove(), 3800);
 }
+
+// ───────── 화면 테마 (기기별: 자동·라이트·다크) ─────────
+const THEMES = { auto: ['◐', '자동(기기 설정)'], light: ['☀', '라이트'], dark: ['☾', '다크'] };
+function getTheme() { try { return localStorage.getItem('sa-theme') || 'auto'; } catch { return 'auto'; } }
+function isDark() { const t = getTheme(); return t === 'dark' || (t === 'auto' && !!window.matchMedia?.('(prefers-color-scheme: dark)').matches); }
+function applyTheme() {
+  const t = getTheme();
+  if (t === 'auto') document.documentElement.removeAttribute('data-theme'); else document.documentElement.setAttribute('data-theme', t);
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', isDark() ? '#151514' : '#1f4d3a');
+}
+function setTheme(t) { try { localStorage.setItem('sa-theme', t); } catch {} applyTheme(); if (S.store) renderApp(); else renderLock(); }
+const nextTheme = () => ({ auto: 'light', light: 'dark', dark: 'auto' })[getTheme()];
+const themeBtn = (cls = '') => `<button type="button" class="ghost sm theme-btn ${cls}" id="theme-btn" title="화면 테마: ${THEMES[getTheme()][1]} (누르면 ${THEMES[nextTheme()][1]})" aria-label="화면 테마 바꾸기">${THEMES[getTheme()][0]}</button>`;
+function bindThemeBtn() { const b = $('#theme-btn'); if (b) b.onclick = () => { setTheme(nextTheme()); toast(`화면 테마: ${THEMES[getTheme()][1]}`); }; }
+window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', () => { if (getTheme() === 'auto') { applyTheme(); if (S.store) renderApp(); } });
+applyTheme();
 
 // ───────── 저장소 (IndexedDB + AES-GCM) ─────────
 const DB = {
@@ -297,6 +313,7 @@ function renderLock() {
   const names = ['DAZZ', 'LaLa'].filter((n) => !taken.includes(n));
   $('#root').innerHTML = `
   <div class="lock">
+    ${themeBtn('lock-theme')}
     <div class="lock-card">
       <div class="brand">${LOGO} 셀프자산관리</div>
       ${adding ? `
@@ -321,6 +338,7 @@ function renderLock() {
       <p class="ver">v${APP_VERSION} · 데이터는 이 기기와 본인 구글드라이브에만 저장됩니다</p>
     </div>
   </div>`;
+  bindThemeBtn();
   if (adding) {
     const f = $('#setup');
     if (!names.length) f.owner.value = '__custom';
@@ -460,6 +478,7 @@ function renderApp() {
       <div class="top-right">
         ${syncLine()}
         ${Sync.viewOnly() ? '<span class="pill">조회 전용</span>' : ''}
+        ${themeBtn()}
         <span class="who-chip" title="마지막 저장 ${S.store.meta.savedAt ? new Date(S.store.meta.savedAt).toLocaleString('ko-KR') : '-'}">${esc(st.meta.owner)}</span>
         <button id="switch-btn" class="ghost sm" title="다른 사용자로 전환">사용자 전환</button>
         <button id="lock-btn" class="ghost sm" title="잠그기">잠금</button>
@@ -473,6 +492,7 @@ function renderApp() {
   $('.tabs').onclick = (e) => { const b = e.target.closest('[data-view]'); if (b) { S.view = b.dataset.view; renderApp(); window.scrollTo(0, 0); } };
   $('#lock-btn').onclick = lock;
   $('#switch-btn').onclick = lock;
+  bindThemeBtn();
   bindSyncLine();
   bindPane();
   const main = $('#main');
@@ -1082,6 +1102,8 @@ function viewData(main) {
       <p class="muted">백업 파일은 지금 PIN으로 암호화됩니다. 복원할 때 백업한 시점의 PIN이 필요합니다.</p>
       <div class="row"><button id="bk-out">백업 파일 내려받기</button><label class="btn">백업 파일로 복원<input type="file" id="bk-in" accept=".json" hidden></label></div>
       <form id="bk-pin" class="hidden inline-form"><label>백업 파일의 PIN<input name="pin" type="password" inputmode="numeric" required></label><button class="primary">복원</button></form>
+      <h2 class="mt">화면 테마 <span class="muted small">이 기기에만 적용</span></h2>
+      <div class="seg theme-seg" id="theme-seg">${Object.entries(THEMES).map(([k, [ic, l]]) => `<button type="button" data-th="${k}" class="${getTheme() === k ? 'on' : ''}">${ic} ${l}</button>`).join('')}</div>
       <h2 class="mt">분석 기준 문구</h2>
       <form id="kw-form" class="kw">
         <label>저축·투자 계좌 (이체 목적지에 이 문구가 있으면 저축 납입으로 봄)<input name="sv" value="${esc(st.settings.savingsKeywords.join(', '))}"></label>
@@ -1102,6 +1124,7 @@ function viewData(main) {
 
   bindDriveCard();
   bindAccountsCard();
+  $('#theme-seg').onclick = (e) => { const b = e.target.closest('[data-th]'); if (b) setTheme(b.dataset.th); };
   const loadVal = async (buf, sheet) => {
     const r = await readXlsxRows(buf, sheet ?? '평가액');
     const p = parseValuationSheet(r.rows);

@@ -4,8 +4,12 @@
   --good: #2f7d5b; --bad: #c8553d; --warn: #b7791f; --sel: #eef2fb;
   --r: 10px; --font: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Segoe UI", sans-serif;
 }
+/* 화면 테마: 자동(기기 설정)·라이트·다크 — html[data-theme]로 고정 */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; --bg: #151514; --panel: #1e1e1c; --ink: #ecebe6; --ink2: #9b9a94; --line: #2f2e2b; --grid: #2a2a27;
+  --c-income: #58b88d; --brand: #2f7d5b; --c-expense: #e57a62; --c-accent: #7b9cf0; --sel: #232a3a; }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #151514; --panel: #1e1e1c; --ink: #ecebe6; --ink2: #9b9a94; --line: #2f2e2b; --grid: #2a2a27;
+  :root:not([data-theme="light"]) { color-scheme: dark; --bg: #151514; --panel: #1e1e1c; --ink: #ecebe6; --ink2: #9b9a94; --line: #2f2e2b; --grid: #2a2a27;
     --c-income: #58b88d; --brand: #2f7d5b; --c-expense: #e57a62; --c-accent: #7b9cf0; --sel: #232a3a; }
 }
 * { box-sizing: border-box; }
@@ -398,3 +402,8 @@ textarea { width: 100%; border: 1px solid var(--line); background: var(--panel);
 .linkbtn.find { color: var(--ink2); border-style: dashed; }
 .est-form label.wide { flex: 1 1 100%; }
 .est-form textarea { min-height: 52px; }
+
+/* 테마 버튼 */
+.theme-btn { width: 34px; height: 32px; padding: 0; justify-content: center; font-size: 16px; line-height: 1; }
+.lock-theme { position: fixed; top: 14px; right: 14px; }
+.theme-seg button { min-width: 64px; }

@@ -58,7 +58,7 @@ const MARKET_GROUPS = {
   금리: [['TVC:KR10Y', '한국 국채 10년'], ['TVC:KR03Y', '한국 국채 3년'], ['TVC:US10Y', '미국 국채 10년']],
 };
 function tvQuotes(groups, height = 420) {
-  const dark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  const dark = isDark();
   const cfg = { width: '100%', height, symbolsGroups: groups.map((g) => ({ name: g, symbols: MARKET_GROUPS[g].map(([s, d]) => ({ name: s, displayName: d })) })), showSymbolLogo: true, isTransparent: true, colorTheme: dark ? 'dark' : 'light', locale: 'kr' };
   const src = `https://s.tradingview.com/embed-widget/market-quotes/?locale=kr#${encodeURIComponent(JSON.stringify(cfg))}`;
   return `<iframe class="tv" title="시장 지표" src="${src}" style="height:${height}px" loading="lazy" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-popups"></iframe>`;
