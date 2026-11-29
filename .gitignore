@@ -1,0 +1,9 @@
+# 개인 데이터 차단
+*.xlsx
+*.xls
+*.csv
+자산관리앱_백업_*.json
+*service_account*.json
+credentials/
+node_modules/
+shots*/
