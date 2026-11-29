@@ -90,6 +90,10 @@ with sync_playwright() as pw:
     after = [v['modifiedTime'] for v in FS.values() if v['name'] == 'LaLa.json'][0]
     print('2) 소득 아님 표시 후 업로드:', before != after, '| 드라이브 내용 암호화:', 'transactions' not in FS[[k for k, v in FS.items() if v['name'] == 'LaLa.json'][0]]['content'])
 
+    # 2-1) 사용자가 드라이브에서 파일을 다른 폴더로 옮김 → 폰 연결 시에도 찾아야 함
+    k = [k for k, v in FS.items() if v['name'] == 'LaLa.json'][0]; FS[k]['parents'] = ['user-chosen-folder']
+    print('2-1) 파일을 다른 폴더로 옮김:', FS[k]['parents'])
+
     # 3) 폰: 다른 PIN으로 시작 → 조회 전용 → 연결 → PIN 확인 → 조회
     ph = page(ph_ctx, 390, 844)
     ph.select_option('select[name=owner]', 'LaLa')
@@ -127,4 +131,5 @@ with sync_playwright() as pw:
     pc.click('nav button[data-view=data]'); pc.wait_for_timeout(300)
     pc.screenshot(path=f'{OUT}/pc_data.png', full_page=True)
     b.close()
+print('LaLa.json 파일 수(중복 생성 없어야 1):', sum(1 for v in FS.values() if v['name'] == 'LaLa.json'))
 print('ERRORS:', errors or '없음')

@@ -77,9 +77,10 @@ const Drive = {
       body: JSON.stringify({ name: DRIVE_FOLDER, mimeType: 'application/vnd.google-apps.folder' }) });
     return (await r.json()).id;
   },
-  async findFile(folderId, name) {
-    const q = `name='${name.replace(/'/g, "\\'")}' and '${folderId}' in parents and trashed=false`;
-    const j = await (await this.api(`${API}/files?q=${this.q(q)}&fields=files(id,modifiedTime)&spaces=drive`)).json();
+  /** 이 앱이 만든 파일 중 이름이 같은 것을 드라이브 어디에서든 찾는다(폴더·파일을 옮겨도 찾음). 여러 개면 가장 최근 것. */
+  async findFile(name) {
+    const q = `name='${name.replace(/'/g, "\\'")}' and trashed=false`;
+    const j = await (await this.api(`${API}/files?q=${this.q(q)}&fields=files(id,modifiedTime)&orderBy=modifiedTime desc&spaces=drive`)).json();
     return j.files?.[0] || null;
   },
   async meta(id) { return (await this.api(`${API}/files/${id}?fields=id,modifiedTime,trashed`)).json(); },

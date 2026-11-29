@@ -1,6 +1,6 @@
 // 셀프자산관리 UI — 1단계: PIN 잠금, 엑셀 불러오기, 기기 저장(암호화), 백업, 홈·소비·거래·데이터 화면
 
-const APP_VERSION = '0.2.1';
+const APP_VERSION = '0.2.2';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><rect x="104" y="292" width="72" height="120" rx="20" fill="#f6f5f2" opacity=".55"/><rect x="220" y="220" width="72" height="192" rx="20" fill="#f6f5f2" opacity=".8"/><rect x="336" y="140" width="72" height="272" rx="20" fill="#f6f5f2"/><circle cx="372" cy="92" r="30" fill="#f2c14e"/></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -163,11 +163,11 @@ const Sync = {
   },
   async connect() {
     this.set('busy', '드라이브 연결 중…');
-    const folderId = await Drive.ensureFolder();
     const name = `${S.store.meta.owner}.json`;
-    const f = await Drive.findFile(folderId, name);
-    S.profile.drive = { folderId, fileName: name, fileId: f?.id || null, lastRemoteTime: null, dirty: false, lastSync: null };
+    const f = await Drive.findFile(name);
+    S.profile.drive = { fileName: name, fileId: f?.id || null, lastRemoteTime: null, dirty: false, lastSync: null };
     if (!f) {
+      const folderId = await Drive.ensureFolder();
       const r = await Drive.create(folderId, name, await this.envelope());
       Object.assign(S.profile.drive, { fileId: r.id, lastRemoteTime: r.modifiedTime, lastSync: new Date().toISOString() });
       await this.saveProfile();
@@ -522,7 +522,7 @@ function driveCard() {
       <div class="row"><button class="primary" id="drv-connect">구글드라이브 연결</button></div>`;
   } else {
     body = `<ul class="facts">
-        <li>파일: <b>${DRIVE_FOLDER}/${esc(d.fileName)}</b></li>
+        <li>파일: <b>${esc(d.fileName)}</b> <span class="muted">(처음 만든 위치: ${DRIVE_FOLDER} 폴더 · 드라이브 안에서 옮겨도 됩니다)</span></li>
         <li>상태: <b>${esc({ ok: '동기화됨', busy: Sync.msg, pending: '저장 대기', login: '로그인 필요', conflict: '내용이 다름', choose: '데이터 선택 필요', needpin: 'PIN 확인 필요', error: Sync.msg }[Sync.state] || '-')}</b> · 마지막 동기화 ${fmtTime(d.lastSync)}</li>
       </ul>
       ${['conflict', 'choose'].includes(Sync.state) && r ? `<div class="choose">
