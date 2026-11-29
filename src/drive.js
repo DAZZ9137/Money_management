@@ -1,7 +1,7 @@
 // 구글드라이브 연동 — 브라우저 전용(서버 없음). 권한은 drive.file: 이 앱이 만든 파일만 보고 쓴다.
 // 드라이브에는 PIN으로 암호화된 파일만 올라간다(구글도 내용을 읽을 수 없음).
 
-const GOOGLE_CLIENT_ID = ''; // 배포 시 OAuth 클라이언트 ID를 넣는다. 비어 있으면 설정 화면에서 입력받는다.
+const GOOGLE_CLIENT_ID = '127160618507-tncstoaet05p0bs9cb57a6arfpqgkr8v.apps.googleusercontent.com'; // 셀프자산관리 웹 클라이언트 (승인된 원본: https://dazz9137.github.io)
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const DRIVE_FOLDER = '셀프자산관리';
 const API = 'https://www.googleapis.com/drive/v3';

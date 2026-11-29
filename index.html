@@ -435,7 +435,7 @@ function dataCheck(txs) {
 // 구글드라이브 연동 — 브라우저 전용(서버 없음). 권한은 drive.file: 이 앱이 만든 파일만 보고 쓴다.
 // 드라이브에는 PIN으로 암호화된 파일만 올라간다(구글도 내용을 읽을 수 없음).
 
-const GOOGLE_CLIENT_ID = ''; // 배포 시 OAuth 클라이언트 ID를 넣는다. 비어 있으면 설정 화면에서 입력받는다.
+const GOOGLE_CLIENT_ID = '127160618507-tncstoaet05p0bs9cb57a6arfpqgkr8v.apps.googleusercontent.com'; // 셀프자산관리 웹 클라이언트 (승인된 원본: https://dazz9137.github.io)
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const DRIVE_FOLDER = '셀프자산관리';
 const API = 'https://www.googleapis.com/drive/v3';
@@ -532,7 +532,7 @@ const Drive = {
 
 // 셀프자산관리 UI — 1단계: PIN 잠금, 엑셀 불러오기, 기기 저장(암호화), 백업, 홈·소비·거래·데이터 화면
 
-const APP_VERSION = '0.2.0';
+const APP_VERSION = '0.2.1';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><rect x="104" y="292" width="72" height="120" rx="20" fill="#f6f5f2" opacity=".55"/><rect x="220" y="220" width="72" height="192" rx="20" fill="#f6f5f2" opacity=".8"/><rect x="336" y="140" width="72" height="272" rx="20" fill="#f6f5f2"/><circle cx="372" cy="92" r="30" fill="#f2c14e"/></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;

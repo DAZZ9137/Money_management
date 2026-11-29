@@ -94,7 +94,7 @@ with sync_playwright() as pw:
     ph = page(ph_ctx, 390, 844)
     ph.select_option('select[name=owner]', 'LaLa')
     ph.fill('input[name=pin]', '1111'); ph.fill('input[name=pin2]', '1111'); ph.click('button[type=submit]')
-    ph.wait_for_selector('#drv-connect'); ph.check('#view-only'); ph.wait_for_selector('#drv-connect')
+    ph.wait_for_selector('#drv-connect'); ph.check('#view-only'); ph.wait_for_timeout(800)
     print('3) 폰 조회 전용 시 불러오기 숨김:', ph.locator('#drop').is_hidden())
     ph.click('#drv-connect'); ph.wait_for_selector('#drv-pin')
     ph.fill('#drv-pin input[name=pin]', '9999'); ph.click('#drv-pin button'); ph.wait_for_timeout(1500)
