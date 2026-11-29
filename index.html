@@ -406,6 +406,10 @@ iframe.tv { width: 100%; border: 0; display: block; }
 .grid2 { margin-bottom: 16px; }
 textarea { width: 100%; border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 8px 10px; font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--ink); }
 .last-login { margin: -6px 0 0; } .lock-card label.check.inline { margin-top: 2px; color: var(--ink2); }
+.linkbtn.saved { background: color-mix(in srgb, #8a6fb0 12%, var(--panel)); border-color: #8a6fb0; color: #6b4f96; font-weight: 600; }
+.linkbtn.find { color: var(--ink2); border-style: dashed; }
+.est-form label.wide { flex: 1 1 100%; }
+.est-form textarea { min-height: 52px; }
 
 </style>
 </head>
@@ -1672,7 +1676,7 @@ const Drive = {
 
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.8.2';
+const APP_VERSION = '0.8.3';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><rect x="104" y="292" width="72" height="120" rx="20" fill="#f6f5f2" opacity=".55"/><rect x="220" y="220" width="72" height="192" rx="20" fill="#f6f5f2" opacity=".8"/><rect x="336" y="140" width="72" height="272" rx="20" fill="#f6f5f2"/><circle cx="372" cy="92" r="30" fill="#f2c14e"/></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -3888,6 +3892,41 @@ function investTrend(el) {
   $('#inv-style').onchange = async (e) => { st.settings.investStyle = e.target.value; await persist(); renderApp(); };
 }
 
+// ───────── 부동산 사이트 연결: 단지명·주소로 찾기 + 사이트별 단지 페이지 저장 ─────────
+const SITES = [
+  { k: 'naver', l: '네이버 부동산', rx: /land\.naver\.com|naver\.me|fin\.land\.naver/ },
+  { k: 'asil', l: '아실', rx: /asil\.kr/ },
+  { k: 'hogang', l: '호갱노노', rx: /hogangnono\.com/ },
+  { k: 'kb', l: 'KB부동산', rx: /kbland\.kr|kbstar\.com/ },
+  { k: 'etc', l: '기타', rx: /./ },
+];
+const siteOf = (url) => SITES.find((x) => x.rx.test(url))?.k || 'etc';
+const searchName = (p) => (p.searchName || p.name || '').replace(/\d+(\.\d+)?\s*(㎡|m2|m²|평)/gi, '').trim();
+function propLinks(p) {
+  const links = { ...(p.links || {}) };
+  if (p.link && !Object.values(links).includes(p.link)) links[siteOf(p.link)] ||= p.link; // 예전 한 칸 저장값
+  return links;
+}
+/** 저장된 단지 페이지가 있으면 바로 열고, 없으면 단지명으로 찾기(검색 결과에서 단지를 고르면 됨) */
+function propSiteButtons(p) {
+  const q = searchName(p), addr = (p.address || '').trim();
+  const L = propLinks(p);
+  const enc = encodeURIComponent;
+  const find = {
+    naver: `https://search.naver.com/search.naver?query=${enc(`${q} 부동산 시세`)}`,
+    asil: `https://www.google.com/search?q=${enc(`site:asil.kr ${q}`)}`,
+    hogang: `https://www.google.com/search?q=${enc(`site:hogangnono.com ${q}`)}`,
+    kb: `https://www.google.com/search?q=${enc(`site:kbland.kr ${q}`)}`,
+  };
+  const btn = (k, l) => (L[k] ? `<a class="linkbtn saved" href="${esc(L[k])}" target="_blank" rel="noopener noreferrer">${l} ↗</a>` : `<a class="linkbtn find" href="${esc(find[k])}" target="_blank" rel="noopener noreferrer" title="'${esc(q)}'(으)로 찾기">${l}에서 찾기 ↗</a>`);
+  return `<div class="links">
+    ${btn('naver', '네이버 부동산')}${btn('asil', '아실')}${btn('hogang', '호갱노노')}${btn('kb', 'KB부동산')}
+    ${L.etc ? `<a class="linkbtn saved" href="${esc(L.etc)}" target="_blank" rel="noopener noreferrer">저장한 페이지 ↗</a>` : ''}
+    <a class="linkbtn" href="https://map.naver.com/p/search/${enc(addr || q)}" target="_blank" rel="noopener noreferrer">네이버 지도 ↗</a>
+    <a class="linkbtn" href="https://rt.molit.go.kr/" target="_blank" rel="noopener noreferrer">국토부 실거래가 ↗</a>
+  </div>`;
+}
+
 // ───────── 부동산 ─────────
 function estateProps() {
   const st = S.store;
@@ -3914,8 +3953,8 @@ function viewEstate(main) {
   const pastLease = props.filter((p) => p.role === '거주 종료');
   if (cur === 'links') {
     el.innerHTML = `<section class="card"><h2>시세·실거래가 확인</h2>${linkRow('estate')}
-      ${props.filter((p) => p.link).map((p) => `<p><a class="linkbtn" href="${esc(p.link)}" target="_blank" rel="noopener noreferrer">${esc(p.name)} 단지 페이지 ↗</a></p>`).join('')}
-      <p class="muted small">부동산 카드의 '정보 입력'에 단지 페이지 주소(네이버 부동산·호갱노노 등)를 저장하면 여기와 카드에 바로가기가 생깁니다.</p></section>`;
+      ${props.filter((p) => !['매도 완료', '거주 종료'].includes(p.role)).map((p) => `<h3 class="mt">${esc(p.name)}</h3>${propSiteButtons(p)}`).join('')}
+      <p class="muted small">'○○에서 찾기'는 단지명으로 검색한 결과를 엽니다. 결과에서 단지를 열고 그 주소를 카드의 '정보 입력 → 단지 페이지 주소'에 붙여 넣으면, 다음부터는 그 사이트 버튼이 단지 페이지로 바로 열립니다.</p></section>`;
     return;
   }
   if (cur === 'history') {
@@ -4004,7 +4043,8 @@ function viewEstate(main) {
       </div>`}
       ${p.joint && p.value ? `<p class="muted small">공동명의 기준 내 지분 환산: 시세 ${man(p.value * p.myShare / 100)}원${p.tenantDeposit ? ` · 보증금 ${man(p.tenantDeposit * p.myShare / 100)}원` : ''}. 순자산은 전체 금액 기준으로 계산합니다.</p>` : ''}
       ${p.hist.length > 1 ? lineChart({ labels: p.hist.map((h) => h.m.slice(2).replace('-', '.')), series: [{ name: '시세', values: p.hist.map((h) => h.v), color: '#8a6fb0', area: true }], height: 160 }) : ''}
-      <div class="row">${p.link ? `<a class="linkbtn" href="${esc(p.link)}" target="_blank" rel="noopener noreferrer">단지 페이지 ↗</a>` : ''}${p.memo ? `<span class="muted small">${esc(p.memo)}</span>` : ''}</div>
+      ${p.role === '매도 완료' || p.role === '거주 종료' ? '' : propSiteButtons(p)}
+      ${p.memo ? `<p class="muted small">${esc(p.memo)}</p>` : ''}
       ${Sync.viewOnly() ? '' : `<details class="mt-s"><summary>정보 입력·수정</summary><form class="est-form inline-form" data-id="${esc(p.id)}">
         <input type="hidden" name="bsName" value="${esc(p.bsName || '')}">
         <label>이름<input name="name" value="${esc(p.name)}"></label>
@@ -4016,7 +4056,9 @@ function viewEstate(main) {
         <label>받은 전세·월세 보증금<input name="tenantDeposit" inputmode="numeric" value="${p.tenantDeposit || ''}"></label>
         <label>매도일<input name="sellDate" type="date" value="${esc(p.sellDate || '')}"></label>
         <label>매도가<input name="sellPrice" inputmode="numeric" value="${p.sellPrice || ''}"></label>
-        <label>단지 페이지 주소<input name="link" value="${esc(p.link || '')}" placeholder="https://"></label>
+        <label>검색용 단지명<input name="searchName" value="${esc(p.searchName || searchName(p))}" placeholder="예: ○○동 ○○아파트"></label>
+        <label>주소(선택)<input name="address" value="${esc(p.address || '')}" placeholder="예: ○○시 ○○동 123"></label>
+        <label class="wide">단지 페이지 주소 붙여넣기 <span class="muted small">(여러 개 가능 · 줄바꿈/공백 구분 · 사이트 자동 구분)</span><textarea name="links" rows="2" placeholder="https://new.land.naver.com/complexes/...&#10;https://hogangnono.com/apt/...">${esc(Object.values(propLinks(p)).join('\n'))}</textarea></label>
         <label>메모<input name="memo" value="${esc(p.memo || '')}"></label>
         <button class="primary">저장</button></form></details>`}
     </article>`;
@@ -4040,7 +4082,7 @@ function viewEstate(main) {
   el.querySelectorAll('.est-form').forEach((f) => { f.onsubmit = (e) => {
     e.preventDefault();
     const n = (k) => Number(String(f[k].value).replace(/[,\s원]/g, '')) || null;
-    saveProp({ id: f.dataset.id, bsName: f.bsName.value || null, name: f.name.value.trim(), role: f.role.value, myShare: Math.min(100, Math.max(1, Number(f.myShare.value) || 100)), buyDate: f.buyDate.value || null, buyPrice: n('buyPrice'), buyCost: n('buyCost'), tenantDeposit: n('tenantDeposit'), sellDate: f.sellDate.value || null, sellPrice: n('sellPrice'), link: f.link.value.trim(), memo: f.memo.value.trim() });
+    saveProp({ id: f.dataset.id, bsName: f.bsName.value || null, name: f.name.value.trim(), role: f.role.value, myShare: Math.min(100, Math.max(1, Number(f.myShare.value) || 100)), buyDate: f.buyDate.value || null, buyPrice: n('buyPrice'), buyCost: n('buyCost'), tenantDeposit: n('tenantDeposit'), sellDate: f.sellDate.value || null, sellPrice: n('sellPrice'), searchName: f.searchName.value.trim(), address: f.address.value.trim(), links: Object.fromEntries(f.links.value.split(/\s+/).filter((u) => /^https?:\/\//.test(u)).map((u) => [siteOf(u), u])), link: null, memo: f.memo.value.trim() });
   }; });
   if ($('#add-prop')) $('#add-prop').onclick = () => saveProp({ id: 'p' + Date.now().toString(36), name: '새 부동산', role: '매도 완료' });
 }
