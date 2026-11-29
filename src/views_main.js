@@ -256,9 +256,10 @@ function viewEstate(main) {
   const st = S.store;
   const { cur, el } = tabShell(main, 'estate', '부동산', [['props', '보유 현황'], ['history', '거래 이력'], ['links', '시세 바로가기']]);
   const props = estateProps();
-  const own = props.filter((p) => p.role !== '매도 완료' && p.role !== '임차 보증금');
+  const own = props.filter((p) => !['매도 완료', '임차 보증금', '거주 종료'].includes(p.role));
   const lease = props.filter((p) => p.role === '임차 보증금');
   const sold = props.filter((p) => p.role === '매도 완료');
+  const pastLease = props.filter((p) => p.role === '거주 종료');
   if (cur === 'links') {
     el.innerHTML = `<section class="card"><h2>시세·실거래가 확인</h2>${linkRow('estate')}
       ${props.filter((p) => p.link).map((p) => `<p><a class="linkbtn" href="${esc(p.link)}" target="_blank" rel="noopener noreferrer">${esc(p.name)} 단지 페이지 ↗</a></p>`).join('')}
@@ -271,7 +272,12 @@ function viewEstate(main) {
     <section class="card"><h2>부동산 거래 이력</h2>
       ${ev.length ? `<ol class="timeline">${ev.map((e, i) => `<li><span class="tl-d">${esc(e.date)}</span><div><b>${esc(e.prop)}</b> · ${esc(e.kind)}${e.amount ? ` · ${won(e.amount)}` : ''}${e.memo ? `<div class="muted small">${esc(e.memo)}</div>` : ''}</div>${Sync.viewOnly() ? '' : `<button class="link danger" data-del-ev="${i}">삭제</button>`}</li>`).join('')}</ol>`
         : '<p class="muted">아직 기록이 없습니다. 분양 계약·잔금·매수·매도·전세 계약·갱신 같은 일을 날짜 순으로 넣으면 부동산 투자 흐름이 정리됩니다.</p>'}
-      ${Sync.viewOnly() ? '' : `<form id="ev-form" class="inline-form mt">
+      ${Sync.viewOnly() ? '' : `<details class="mt" ${ev.length ? '' : 'open'}><summary>표로 한 번에 넣기 (엑셀·문서 표 붙여넣기)</summary>
+        <p class="muted small">열 순서: (번호) 날짜 / 부동산 / 구분 / 금액 / 메모. 엑셀이나 문서의 표를 복사해 그대로 붙여 넣으면 됩니다. 같은 날짜·부동산·구분이 이미 있으면 건너뜁니다.</p>
+        <textarea id="ev-bulk" rows="7" placeholder="2024-09-05	과천 ○○ 84㎡	매수	1000000000	5:5 공동명의"></textarea>
+        <div class="row mt-s"><button class="primary" id="ev-bulk-add">붙여넣은 이력 추가</button></div></details>
+        ${ev.length ? '<div class="row mt-s"><button id="ev-fill">이력으로 부동산 카드 채우기</button><span class="muted small">매입가·매도가·받은 보증금·거주 보증금·공동명의 지분을 이력에서 가져옵니다.</span></div>' : ''}
+        <form id="ev-form" class="inline-form mt">
         <label>날짜<input name="date" type="date" required></label>
         <label>부동산<input name="prop" required list="prop-names" placeholder="예: 마곡 ○○"><datalist id="prop-names">${props.map((p) => `<option value="${esc(p.name)}">`).join('')}</datalist></label>
         <label>구분<select name="kind">${['분양 계약', '중도금', '잔금·입주', '매수', '매도', '전세 계약', '전세 갱신·증액', '월세 계약', '대출 실행', '대출 상환', '기타'].map((k) => `<option>${k}</option>`).join('')}</select></label>
@@ -279,6 +285,41 @@ function viewEstate(main) {
         <label>메모<input name="memo"></label><button>추가</button></form>`}
     </section>
     ${sold.length ? `<section class="card"><h2>매도 완료 부동산 실현 손익</h2><table class="tbl num"><thead><tr><th>부동산</th><th>매입가</th><th>매도가</th><th>차익</th><th>보유</th></tr></thead><tbody>${sold.map((p) => `<tr><td>${esc(p.name)}</td><td>${p.buyPrice ? man(p.buyPrice) : '-'}</td><td>${p.sellPrice ? man(p.sellPrice) : '-'}</td><td class="${(p.sellPrice || 0) - (p.buyPrice || 0) - (p.buyCost || 0) < 0 ? 'neg' : 'pos'}">${p.buyPrice && p.sellPrice ? signMan(p.sellPrice - p.buyPrice - (p.buyCost || 0)) : '-'}</td><td>${p.buyDate && p.sellDate ? `${((Date.parse(p.sellDate) - Date.parse(p.buyDate)) / 864e5 / 365.25).toFixed(1)}년` : '-'}</td></tr>`).join('')}</tbody></table></section>` : ''}`;
+    if ($('#ev-bulk-add')) $('#ev-bulk-add').onclick = async () => {
+      const { rows, skipped } = parseEstateEvents($('#ev-bulk').value);
+      if (!rows.length) return toast('읽을 수 있는 행이 없습니다. 날짜(YYYY-MM-DD)로 시작하는지 확인하세요.', 'error');
+      const key = (e) => `${e.date}␟${propKey2(e.prop)}␟${e.kind}`;
+      const have = new Set(st.estate.events.map(key));
+      const add = rows.filter((r) => !have.has(key(r)));
+      st.estate.events.push(...add);
+      await persist();
+      toast(`이력 ${add.length}건 추가${rows.length - add.length ? ` · 중복 ${rows.length - add.length}건 건너뜀` : ''}${skipped.length ? ` · 읽지 못한 줄 ${skipped.length}` : ''}`, 'ok');
+      renderApp();
+    };
+    if ($('#ev-fill')) $('#ev-fill').onclick = async () => {
+      const derived = estateFromEvents(st.estate.events);
+      const cur = estateProps();
+      let n = 0;
+      for (const d of derived) {
+        const hit = cur.find((p) => samePlace(p.name, d.name) || samePlace(p.bsName || '', d.name));
+        const base = hit ? { ...hit } : { id: 'p' + hashId(d.name), name: d.name };
+        delete base.hist; delete base.value; delete base.joint; delete base.auto;
+        const role = d.role === '거주 종료' ? '매도 완료' : d.role;
+        if (hit?.auto) base.name = d.name;
+        const merged = { ...base, role: hit?.role && hit.role !== '보유' && d.role === '보유' ? hit.role : role,
+          buyDate: d.buyDate || base.buyDate || null, buyPrice: d.buyPrice || base.buyPrice || null,
+          sellDate: d.sellDate || base.sellDate || null, sellPrice: d.sellPrice || base.sellPrice || null,
+          tenantDeposit: d.tenantDeposit || base.tenantDeposit || null, myShare: d.myShare || base.myShare || 100, leaseDeposit: d.leaseDeposit || base.leaseDeposit || null,
+          memo: base.memo || (d.role === '거주 종료' ? `거주 전세 ${man(d.leaseDeposit)}원 (종료)` : d.leaseDeposit ? `거주 보증금 ${man(d.leaseDeposit)}원` : '') };
+        if (d.role === '거주 종료') { merged.role = '거주 종료'; merged.sellPrice = null; }
+        const i = st.estate.props.findIndex((p) => p.id === merged.id);
+        if (i >= 0) st.estate.props[i] = merged; else st.estate.props.push(merged);
+        n++;
+      }
+      await persist();
+      toast(`부동산 ${n}건을 이력으로 채웠습니다. 보유 현황에서 확인하세요.`, 'ok');
+      S.ui.sub.estate = 'props'; renderApp();
+    };
     const f = $('#ev-form');
     if (f) f.onsubmit = async (e) => { e.preventDefault(); st.estate.events.push({ date: f.date.value, prop: f.prop.value.trim(), kind: f.kind.value, amount: Number(String(f.amount.value).replace(/[,\s원]/g, '')) || 0, memo: f.memo.value.trim() }); await persist(); renderApp(); };
     el.onclick = async (e) => { const i = e.target.dataset?.delEv; if (i == null) return; const sorted = [...st.estate.events].sort((a, b) => a.date.localeCompare(b.date)); st.estate.events = st.estate.events.filter((x) => x !== sorted[+i]); await persist(); renderApp(); };
@@ -289,14 +330,21 @@ function viewEstate(main) {
   const deposits = own.reduce((s, p) => s + (p.tenantDeposit || 0), 0);
   const leaseV = lease.reduce((s, p) => s + (p.value || 0), 0);
   const card = (p) => {
-    const gain = p.buyPrice && p.value ? p.value - p.buyPrice - (p.buyCost || 0) : null;
-    const yrs = p.buyDate ? (Date.now() - Date.parse(p.buyDate)) / 864e5 / 365.25 : null;
-    const cagr = gain != null && yrs > 0.5 ? (Math.pow(p.value / (p.buyPrice + (p.buyCost || 0)), 1 / yrs) - 1) * 100 : null;
+    const endV = p.role === '매도 완료' ? p.sellPrice : p.value;
+    const gain = p.buyPrice && endV ? endV - p.buyPrice - (p.buyCost || 0) : null;
+    const yrs = p.buyDate ? ((p.role === '매도 완료' && p.sellDate ? Date.parse(p.sellDate) : Date.now()) - Date.parse(p.buyDate)) / 864e5 / 365.25 : null;
+    const cagr = gain != null && yrs > 0.5 ? (Math.pow(endV / (p.buyPrice + (p.buyCost || 0)), 1 / yrs) - 1) * 100 : null;
     const equity = p.value != null ? p.value - (p.tenantDeposit || 0) : null;
-    const isLease = p.role === '임차 보증금';
+    const isLease = p.role === '임차 보증금' || p.role === '거주 종료';
     return `<article class="card estate">
       <div class="row between"><h2>${esc(p.name)}</h2><div class="row">${p.joint ? `<span class="pill on">공동명의 · 내 지분 ${p.myShare}%</span>` : ''}<span class="pill">${esc(p.role || '보유')}</span></div></div>
-      ${isLease ? `<div class="est-grid"><div><span class="k">내가 낸 보증금</span><b>${p.value != null ? `${man(p.value)}원` : '-'}</b><span class="muted small">뱅샐 기준 · 돌려받을 돈</span></div><div><span class="k">메모</span><b class="small">${esc(p.memo || '-')}</b></div></div>` : `<div class="est-grid">
+      ${isLease ? `<div class="est-grid"><div><span class="k">내가 낸 보증금</span><b>${(p.value ?? p.leaseDeposit) != null ? `${man(p.value ?? p.leaseDeposit)}원` : '-'}</b><span class="muted small">${p.role === '거주 종료' ? '계약 종료 · 돌려받음' : p.value != null ? '뱅샐 기준 · 돌려받을 돈' : '이력 기준'}</span></div>${(p.events || []).length ? '' : ''}</div>`
+      : p.role === '매도 완료' ? `<div class="est-grid">
+        <div><span class="k">매도가</span><b>${p.sellPrice ? `${man(p.sellPrice)}원` : '-'}</b><span class="muted small">${p.sellDate || ''}</span></div>
+        <div><span class="k">매입가${p.buyCost ? '+부대비용' : ''}</span><b>${p.buyPrice ? `${man(p.buyPrice + (p.buyCost || 0))}원` : '입력 필요'}</b><span class="muted small">${p.buyDate || ''}</span></div>
+        <div><span class="k">실현 차익</span><b class="${gain < 0 ? 'neg' : 'pos'}">${gain != null ? `${signMan(gain)}원` : '-'}</b><span class="muted small">${cagr != null ? `연 ${signPct(cagr)}` : ''}</span></div>
+        <div><span class="k">보유 기간</span><b>${p.buyDate && p.sellDate ? `${((Date.parse(p.sellDate) - Date.parse(p.buyDate)) / 864e5 / 365.25).toFixed(1)}년` : '-'}</b></div>
+      </div>` : `<div class="est-grid">
         <div><span class="k">현재 시세</span><b>${p.value != null ? `${man(p.value)}원` : '-'}</b><span class="muted small">${p.hist.length ? `뱅샐 ${p.hist.at(-1).m}` : ''}</span></div>
         <div><span class="k">매입가${p.buyCost ? '+부대비용' : ''}</span><b>${p.buyPrice ? `${man(p.buyPrice + (p.buyCost || 0))}원` : '입력 필요'}</b><span class="muted small">${p.buyDate ? `${p.buyDate} · ${yrs.toFixed(1)}년 보유` : ''}</span></div>
         <div><span class="k">평가차익</span><b class="${gain < 0 ? 'neg' : 'pos'}">${gain != null ? `${signMan(gain)}원` : '-'}</b><span class="muted small">${cagr != null ? `연 ${signPct(cagr)}` : ''}</span></div>
@@ -308,7 +356,7 @@ function viewEstate(main) {
       ${Sync.viewOnly() ? '' : `<details class="mt-s"><summary>정보 입력·수정</summary><form class="est-form inline-form" data-id="${esc(p.id)}">
         <input type="hidden" name="bsName" value="${esc(p.bsName || '')}">
         <label>이름<input name="name" value="${esc(p.name)}"></label>
-        <label>구분<select name="role">${['보유', '보유(임대 중)', '보유(거주)', '임차 보증금', '매도 완료'].map((r) => `<option ${r === (p.role || '보유') ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
+        <label>구분<select name="role">${['보유', '보유(임대 중)', '보유(거주)', '임차 보증금', '매도 완료', '거주 종료'].map((r) => `<option ${r === (p.role || '보유') ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
         <label>내 지분 %<input name="myShare" type="number" min="1" max="100" value="${p.myShare || 100}"></label>
         <label>매입(분양)일<input name="buyDate" type="date" value="${esc(p.buyDate || '')}"></label>
         <label>매입가<input name="buyPrice" inputmode="numeric" value="${p.buyPrice || ''}"></label>
@@ -328,7 +376,7 @@ function viewEstate(main) {
     <div class="kpi"><div class="k-label">받은 보증금 (돌려줄 돈)</div><div class="k-val neg">${man(deposits)}원</div><span class="delta">${deposits ? `시세−보증금 ${man(totalV - deposits)}` : '카드에서 입력'}</span></div>
     <div class="kpi"><div class="k-label">내가 낸 보증금 (거주)</div><div class="k-val">${man(leaseV)}원</div><span class="delta">${lease.map((p) => esc(p.name)).join(', ') || '-'}</span></div>
   </section>
-  ${own.map(card).join('')}${lease.map(card).join('')}${sold.map(card).join('')}
+  ${own.map(card).join('')}${lease.map(card).join('')}${sold.length || pastLease.length ? '<h2 class="sec-title">지난 부동산</h2>' : ''}${sold.map(card).join('')}${pastLease.map(card).join('')}
   ${!props.length ? '<section class="card"><p class="muted">뱅샐 파일을 넣으면 부동산 항목이 자동으로 생깁니다. 매도한 부동산은 거래 이력에 기록하세요.</p></section>' : ''}
   ${Sync.viewOnly() ? '' : '<button class="link" id="add-prop">+ 뱅샐에 없는 부동산 추가 (매도한 집 등)</button>'}
   ${linkRow('estate', '시세 확인')}`;
@@ -412,3 +460,5 @@ function viewCheck(main) {
   else if (cur === 'future') viewOutlook(el, 'future');
   else { S.ui.rvMode = cur === 'guide' ? 'guide' : 'todo'; viewReview(el); }
 }
+
+const propKey2 = (s) => String(s || '').replace(/\s+/g, '');

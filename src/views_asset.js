@@ -60,6 +60,7 @@ function snapSummaries() {
   const st = S.store;
   // 부동산 탭에서 입력한 '받은 보증금'(세입자에게 돌려줄 돈)은 뱅샐에 없으므로 부채로 더한다
   const deposits = (st.estate?.props || []).filter((p) => p.tenantDeposit && p.role !== '매도 완료' && p.role !== '임차 보증금')
+    .filter((p) => !['거주 종료'].includes(p.role))
     .map((p) => ({ side: 'debt', name: `${p.name} 받은 보증금`, amount: p.tenantDeposit, share: 100, from: null, estate: true }));
   const cfg = { ...st.bsConfig, manual: [...(st.bsConfig.manual || []), ...deposits] };
   return [...st.snapshots].sort((a, b) => a.month.localeCompare(b.month)).map((s) => ({ snap: s, sum: snapshotSummary(s, cfg) }));

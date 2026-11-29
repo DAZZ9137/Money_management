@@ -903,3 +903,57 @@ export function crossMapCategories(txs, rows) {
 }
 const BS_CAT_HINT = [[/식|외식|간식|음료|카페/, '식사'], [/교통|차량|주유|주차/, '자동차'], [/주거|세금|금융|통신|공과/, '주거/통신'], [/보험/, '주거/통신'], [/건강|병원|약/, '의료/건강'], [/패션|미용|의류/, '의복/미용'], [/문화|여가|취미|여행/, '문화/여가'], [/교육|양육|강의/, '교육'], [/육아/, '육아'], [/생활|용품/, '생활'], [/경조|선물/, '경조사']];
 function suggestBsCategory(name) { const h = BS_CAT_HINT.find(([rx]) => rx.test(name)); return h ? h[1] : '생활'; }
+
+// ───────── 부동산 거래 이력: 표 붙여넣기 · 카드 자동 채우기 ─────────
+export const ESTATE_KINDS = ['분양 계약', '중도금', '잔금·입주', '매수', '매도', '전세 계약', '전세 갱신·증액', '월세 계약', '대출 실행', '대출 상환', '기타'];
+const KIND_ALIAS = [[/잔금|입주/, '잔금·입주'], [/분양/, '분양 계약'], [/중도/, '중도금'], [/매도|양도/, '매도'], [/매수|매입|취득/, '매수'], [/갱신|증액|재계약/, '전세 갱신·증액'], [/월세/, '월세 계약'], [/전세/, '전세 계약'], [/대출.*상환|상환/, '대출 상환'], [/대출/, '대출 실행']];
+/** 엑셀·문서 표를 붙여넣은 글 → 이력 행. 열: (번호) 날짜 / 부동산 / 구분 / 금액 / 메모 */
+export function parseEstateEvents(text) {
+  const rows = [], skipped = [];
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    let cells = line.includes('\t') ? line.split('\t') : line.includes('|') ? line.split('|') : line.split(/\s{2,}|,(?=\s*\d{4}-|\s*[^\d])/);
+    cells = cells.map((c) => c.trim()).filter((c, i, a) => !(c === '' && (i === 0 || i === a.length - 1)));
+    if (/^\d{1,3}$/.test(cells[0]) && /\d{4}[-./]\d{1,2}/.test(cells[1] || '')) cells.shift();
+    const d = /^(\d{4})[-./](\d{1,2})[-./](\d{1,2})/.exec(cells[0] || '');
+    if (!d) { if (!/날짜|부동산|구분/.test(line)) skipped.push(line); continue; }
+    const kindRaw = cells[2] || '기타';
+    const kind = ESTATE_KINDS.includes(kindRaw) ? kindRaw : KIND_ALIAS.find(([rx]) => rx.test(kindRaw))?.[1] || '기타';
+    rows.push({ date: `${d[1]}-${pad(d[2])}-${pad(d[3])}`, prop: cells[1] || '', kind, amount: amountOf(cells[3]) || 0, memo: cells.slice(4).join(' ').trim() });
+  }
+  return { rows, skipped };
+}
+const propKey = (s) => String(s || '').replace(/\d+(\.\d+)?\s*(㎡|m2|m²|평)/gi, '').replace(/\s+|아파트|월세|전세|보증금/g, '');
+/** 이름이 같은 부동산인지(크기 표기·공백 무시, 한쪽이 다른 쪽을 포함하거나 3글자 이상 겹침) */
+export function samePlace(a, b) {
+  const x = propKey(a), y = propKey(b);
+  if (!x || !y) return false;
+  if (x.includes(y) || y.includes(x)) return true;
+  for (let i = 0; i + 3 <= x.length; i++) if (y.includes(x.slice(i, i + 3))) return true;
+  return false;
+}
+/** 이력 → 부동산별 요약(매입·매도·받은 보증금·거주 보증금·공동명의) */
+export function estateFromEvents(events) {
+  const by = new Map();
+  for (const e of [...events].sort((a, b) => a.date.localeCompare(b.date))) {
+    const key = [...by.keys()].find((k) => samePlace(k, e.prop)) || e.prop;
+    const o = by.get(key) || { name: key, events: [] };
+    by.set(key, o);
+    o.events.push(e);
+    if (e.kind === '매수' || e.kind === '잔금·입주') { o.buyDate = e.date; if (e.amount) o.buyPrice = e.amount; }
+    if (e.kind === '분양 계약' && !o.buyDate) { o.buyDate = e.date; if (e.amount) o.buyPrice = e.amount; }
+    if (e.kind === '매도') { o.sellDate = e.date; o.sellPrice = e.amount || null; }
+    if (/전세|월세/.test(e.kind)) {
+      const owned = o.events.some((x) => ['매수', '잔금·입주', '분양 계약'].includes(x.kind));
+      if (owned || /세입자|받은|임대/.test(e.memo)) o.tenantDeposit = e.amount || o.tenantDeposit;
+      else { o.leaseDeposit = e.amount || o.leaseDeposit; o.leaseDate = e.date; }
+    }
+    const share = /(\d)\s*:\s*(\d)/.exec(e.memo || '');
+    if (share && /공동/.test(e.memo)) o.myShare = Math.round((+share[1] / (+share[1] + +share[2])) * 100);
+  }
+  // 거주용 전세를 다른 곳으로 옮겼으면 이전 거주지는 끝난 것으로 본다
+  const leases = [...by.values()].filter((o) => o.leaseDeposit).sort((a, b) => a.leaseDate.localeCompare(b.leaseDate));
+  leases.slice(0, -1).forEach((o) => { o.leaseEnded = true; });
+  return [...by.values()].map((o) => ({ ...o, role: o.sellDate ? '매도 완료' : o.leaseDeposit && !o.buyDate ? (o.leaseEnded ? '거주 종료' : '임차 보증금') : o.tenantDeposit ? '보유(임대 중)' : '보유' }));
+}
