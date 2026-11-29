@@ -1,6 +1,6 @@
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.7.0';
+const APP_VERSION = '0.7.1';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><rect x="104" y="292" width="72" height="120" rx="20" fill="#f6f5f2" opacity=".55"/><rect x="220" y="220" width="72" height="192" rx="20" fill="#f6f5f2" opacity=".8"/><rect x="336" y="140" width="72" height="272" rx="20" fill="#f6f5f2"/><circle cx="372" cy="92" r="30" fill="#f2c14e"/></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -160,6 +160,8 @@ const Sync = {
     }
     const data = ensureStore(await decryptJson(key, doc.vault));
     data.meta.owner = S.store.meta.owner;
+    // 이 기기에서 체크한 '뱅샐에서 조정함' 표시는 드라이브 내용을 받아도 지우지 않는다
+    data.bsReview = { ...data.bsReview, ...(S.store.bsReview || {}) };
     S.store = data; S.key = key; S.salt = salt;
     await DB.set(kV(), await encryptJson(S.key, S.salt, S.store));
     Object.assign(S.profile.drive, { lastRemoteTime: modifiedTime, dirty: false, lastSync: new Date().toISOString() });

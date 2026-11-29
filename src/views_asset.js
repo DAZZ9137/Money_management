@@ -618,8 +618,9 @@ const SCOPE_PRESETS = [
   ['inv', '투자·연금만', ['투자', '연금']],
   ['cash', '현금성·저축만', ['현금성', '저축']],
 ];
+// 보기 범위는 기기마다 따로 저장한다(드라이브 동기화로 덮어쓰이지 않게, 폰·PC가 서로 다른 범위로 볼 수 있게)
 function assetScope() {
-  const sc = S.store.settings.assetScope;
+  const sc = S.profile?.assetScope || S.store.settings.assetScope;
   return sc && Array.isArray(sc.groups) ? sc : { preset: 'all', groups: [...BS_GROUPS], debt: true };
 }
 function scopeLabel() {
@@ -648,7 +649,7 @@ function scopeBar() {
 function bindScopeBar() {
   const box = $('.scope');
   if (!box) return;
-  const save = async (sc) => { S.store.settings.assetScope = sc; await persist(); renderApp(); };
+  const save = async (sc) => { S.profile.assetScope = sc; await DB.set(kP(), S.profile); renderApp(); };
   box.onclick = (e) => { const b = e.target.closest('[data-sp]'); if (b) { const p = SCOPE_PRESETS.find(([k]) => k === b.dataset.sp); save({ preset: p[0], groups: [...p[2]], debt: assetScope().debt }); } };
   box.onchange = (e) => {
     const sc = { ...assetScope() };
