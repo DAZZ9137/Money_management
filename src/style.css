@@ -43,15 +43,21 @@ label { display: grid; gap: 4px; font-size: 13px; color: var(--ink2); }
 .brand { font-weight: 700; display: flex; align-items: center; gap: 8px; }
 .logo { width: 28px; height: 28px; flex: none; display: block; }
 
-/* 셸 */
-.shell { display: grid; grid-template-columns: 200px 1fr; min-height: 100vh; }
-.side { background: var(--panel); border-right: 1px solid var(--line); padding: 20px 14px; display: flex; flex-direction: column; gap: 14px; position: sticky; top: 0; height: 100vh; align-self: start; }
-.who { font-size: 13px; color: var(--ink2); padding-left: 2px; }
-.side nav { display: grid; gap: 2px; }
-.side nav button { border: 0; background: none; text-align: left; padding: 9px 10px; border-radius: 8px; }
-.side nav button.on { background: var(--sel); font-weight: 600; }
-.side-foot { margin-top: auto; display: grid; gap: 6px; }
-main { padding: 24px 28px 60px; max-width: 1180px; width: 100%; }
+/* 셸: 상단 메뉴 */
+.shell { min-height: 100vh; }
+.topbar { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 18px; padding: 10px 24px; background: var(--panel); border-bottom: 1px solid var(--line); white-space: nowrap; }
+.topbar .brand { flex: none; }
+.brand-name { white-space: nowrap; }
+.tabs { display: flex; gap: 2px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
+.tabs button { border: 0; background: none; padding: 8px 14px; border-radius: 8px; white-space: nowrap; flex: none; color: var(--ink2); }
+.tabs button:hover { color: var(--ink); background: var(--bg); }
+.tabs button.on { background: var(--sel); color: var(--ink); font-weight: 600; }
+.top-right { display: flex; align-items: center; gap: 8px; flex: none; }
+.top-right .sync { flex-wrap: nowrap; white-space: nowrap; }
+.who-chip { background: var(--brand); color: #fff; border-radius: 999px; padding: 4px 12px; font-size: 12.5px; font-weight: 600; }
+button.sm { padding: 6px 10px; font-size: 12.5px; white-space: nowrap; }
+main { padding: 22px 28px 60px; max-width: 1200px; width: 100%; margin: 0 auto; }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
 .filters { display: flex; gap: 8px; flex-wrap: wrap; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 18px; margin-bottom: 16px; }
@@ -74,7 +80,8 @@ main { padding: 24px 28px 60px; max-width: 1180px; width: 100%; }
 .chart .grid { stroke: var(--grid); }
 .chart .tick { fill: var(--ink2); font-size: 11px; }
 .chart rect.clickable { cursor: pointer; }
-.legend { display: flex; gap: 14px; font-size: 12px; color: var(--ink2); margin-bottom: 4px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--ink2); margin-bottom: 4px; }
+.legend span { white-space: nowrap; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
 .hbars { display: grid; gap: 2px; }
 .hbar { display: grid; grid-template-columns: 110px 1fr 110px 50px; align-items: center; gap: 10px; border: 0; background: none; padding: 6px 6px; border-radius: 6px; text-align: left; width: 100%; }
@@ -113,23 +120,25 @@ details summary { cursor: pointer; color: var(--c-accent); margin: 8px 0; }
 .toast.error { background: var(--bad); color: #fff; }
 .toast.ok { background: var(--good); color: #fff; }
 
-/* 좁은 화면(폰) */
+/* 좁은 화면(폰): 메뉴는 아래 탭으로 */
+@media (max-width: 1100px) { .sync-label { display: none; } .topbar { gap: 10px; padding: 10px 14px; } .tabs button { padding: 8px 10px; } }
 @media (max-width: 860px) {
-  .shell { grid-template-columns: 1fr; }
-  .side { position: fixed; bottom: 0; top: auto; left: 0; right: 0; height: auto; flex-direction: row; padding: 6px; border-right: 0; border-top: 1px solid var(--line); z-index: 20; }
-  .side .brand, .side .who, .side-foot .muted { display: none; }
-  .side nav { grid-auto-flow: column; flex: 1; }
-  .side nav button { text-align: center; padding: 10px 4px; font-size: 13px; }
-  .side-foot { margin: 0; }
+  .topbar { padding: 8px 12px; }
+  .brand-name { display: none; }
+  .tabs { position: fixed; left: 0; right: 0; bottom: 0; background: var(--panel); border-top: 1px solid var(--line); padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); z-index: 30; justify-content: space-between; }
+  .tabs button { flex: 1 1 0; padding: 10px 2px; font-size: 12.5px; text-align: center; }
+  .top-right { margin-left: auto; }
   main { padding: 16px 14px 90px; }
-  .kpis { grid-template-columns: 1fr 1fr; }
+  .kpis, .kpis.three { grid-template-columns: 1fr 1fr; }
   .grid2, .grid2.wide-right { grid-template-columns: 1fr; }
   .hbar { grid-template-columns: 84px 1fr 96px; }
   .hb-pct { display: none; }
   .tbl { font-size: 12.5px; }
   .tbl th, .tbl td { padding: 6px 5px; white-space: nowrap; }
   .k-val { font-size: 19px; }
+  .ingest-grid { grid-template-columns: 1fr; }
 }
+@media (max-width: 420px) { #switch-btn { display: none; } }
 
 /* 드라이브 동기화 */
 .sync { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--ink2); }
@@ -141,7 +150,6 @@ details summary { cursor: pointer; color: var(--c-accent); margin: 8px 0; }
 .choose { background: var(--sel); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
 .choose p { margin: 0 0 8px; }
 label.check { display: flex; gap: 8px; align-items: center; margin-top: 14px; color: var(--ink); }
-@media (max-width: 860px) { .side-foot .small { display: none; } .mobile-sync { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; } }
 
 /* 사용자 선택 */
 .users { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -170,4 +178,54 @@ label.check { display: flex; gap: 8px; align-items: center; margin-top: 14px; co
 .sb-fill.pos { background: var(--good); } .sb-fill.neg { background: var(--bad); }
 .sb-val { text-align: right; font-variant-numeric: tabular-nums; }
 form.kw { display: grid; gap: 10px; } form.kw input { width: 100%; }
-@media (max-width: 860px) { .side nav button { font-size: 12px; padding: 10px 2px; } .sbar { grid-template-columns: 90px 1fr 70px; } .kpis.two { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 860px) { .sbar { grid-template-columns: 90px 1fr 70px; } .kpis.two { grid-template-columns: 1fr 1fr; } }
+
+/* 자산관리 화면 */
+.pos { color: var(--good); }
+.kpis.three { grid-template-columns: repeat(3, 1fr); }
+.kpi.hero { background: var(--brand); border-color: var(--brand); color: #fff; }
+.kpi.hero .k-label, .kpi.hero .delta { color: rgba(255,255,255,.8); }
+.kpi.hero .delta.good, .kpi.hero .delta.bad { color: #fff; }
+.kpi.clickable { cursor: pointer; } .kpi.clickable:hover { border-color: var(--ink2); }
+.k-val.pos { color: var(--good); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; padding: 7px 12px; white-space: nowrap; }
+.seg button.on { background: var(--sel); font-weight: 600; }
+.donut { display: grid; grid-template-columns: 170px 1fr; gap: 16px; align-items: center; }
+.donut-svg { width: 170px; height: 170px; }
+.d-center { font-size: 17px; font-weight: 700; fill: var(--ink); }
+.d-sub { font-size: 11px; fill: var(--ink2); }
+.dlegend { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; font-variant-numeric: tabular-nums; }
+.dlegend li { display: grid; grid-template-columns: 12px 1fr auto 52px; gap: 8px; align-items: center; font-size: 13px; }
+.dlegend i { width: 10px; height: 10px; border-radius: 3px; }
+.dl-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-val { text-align: right; } .dl-pct { text-align: right; color: var(--ink2); font-size: 12px; }
+.stack { display: grid; gap: 6px; margin-bottom: 8px; }
+.st-row { display: grid; grid-template-columns: 52px 1fr 70px; gap: 10px; align-items: center; font-size: 12.5px; }
+.st-track { display: flex; height: 16px; border-radius: 4px; overflow: hidden; background: var(--grid); }
+.st-track span { display: block; height: 100%; }
+.st-val { text-align: right; font-variant-numeric: tabular-nums; }
+.hist { display: grid; gap: 4px; }
+.h-row { display: grid; grid-template-columns: 82px 1fr 52px 70px; gap: 8px; align-items: center; font-size: 13px; font-variant-numeric: tabular-nums; }
+.h-track { height: 12px; background: var(--grid); border-radius: 4px; overflow: hidden; }
+.h-fill { display: block; height: 100%; border-radius: 4px; } .h-fill.pos { background: var(--good); } .h-fill.neg { background: var(--bad); }
+.h-n, .h-v { text-align: right; } .h-v { color: var(--ink2); font-size: 12px; }
+.issues { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.iss { display: grid; grid-template-columns: 44px 1fr; gap: 10px; align-items: start; padding: 10px 12px; border-radius: 8px; background: var(--bg); }
+.iss-lv { font-size: 11.5px; font-weight: 700; padding: 2px 0; border-radius: 6px; text-align: center; background: var(--line); }
+.iss.high .iss-lv { background: var(--bad); color: #fff; }
+.iss.warn .iss-lv { background: var(--warn); color: #fff; }
+.iss.info .iss-lv { background: var(--sel); color: var(--c-accent); }
+.ingest-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
+.src { border: 1px solid var(--line); border-radius: var(--r); padding: 14px; display: grid; gap: 6px; align-content: start; }
+.src p { margin: 0; }
+.tbl.acc tr.grp td { background: var(--bg); }
+.tbl.acc tr.off td { color: var(--ink2); text-decoration: line-through; }
+.tbl.acc tr.off td .small { text-decoration: none; }
+.tbl.acc input.share { width: 64px; text-align: right; padding: 4px 6px; }
+label.check.inline { display: inline-flex; margin: 0; gap: 4px; font-size: 12.5px; white-space: nowrap; }
+.inline-label { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); }
+.pad0 { padding: 0 18px; margin: 4px 0 8px; } .pad2 { padding: 4px 18px 18px; }
+input[type=number], input[type=month] { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 8px 10px; min-width: 0; }
+.asset-strip { margin-bottom: 12px; }
+@media (max-width: 860px) { .donut { grid-template-columns: 1fr; justify-items: center; } .dlegend { width: 100%; } .h-row { grid-template-columns: 74px 1fr 44px 60px; } }

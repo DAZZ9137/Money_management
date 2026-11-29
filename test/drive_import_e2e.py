@@ -1,0 +1,56 @@
+# 드라이브에서 편한가계부 최신 백업·뱅크샐러드 ZIP을 찾아 가져오는 흐름 점검 (가짜 구글 + 가짜 파일, 개인 데이터 없음)
+# 사용: python3 test/drive_import_e2e.py <스크린샷 폴더> [포트]
+import json, os, re, subprocess, sys
+from urllib.parse import urlparse, parse_qs, unquote
+from playwright.sync_api import sync_playwright
+
+OUT = sys.argv[1]; PORT = sys.argv[2] if len(sys.argv) > 2 else '8766'
+FIX = os.path.join(OUT, 'fixtures')
+subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), 'formats.py'), FIX], check=True, stdout=subprocess.DEVNULL)
+FILES = {
+    'mm1': {'name': 'MMGP(26-11-29-194753).mmbak', 'mimeType': 'application/vnd.com.realbyteapps.moneymanager', 'modifiedTime': '2026-11-29T10:47:55Z', 'path': os.path.join(FIX, 'MMGP(test).mmbak')},
+    'bs1': {'name': '홍길동_2025-01-01~2025-12-31.zip', 'mimeType': 'application/zip', 'modifiedTime': '2026-11-29T10:40:00Z', 'path': os.path.join(FIX, 'bs.zip')},
+}
+seen = []
+def handle(route, request):
+    u = urlparse(request.url); q = parse_qs(u.query); path = u.path
+    if path == '/drive/v3/about': return route.fulfill(status=200, content_type='application/json', body=json.dumps({'user': {'emailAddress': 'dazz@example.com'}}))
+    m = re.match(r'^/drive/v3/files/?([^/]*)$', path)
+    if m and not m.group(1):
+        qs = unquote(q['q'][0]); seen.append(qs)
+        hits = [dict(id=k, name=v['name'], mimeType=v['mimeType'], modifiedTime=v['modifiedTime']) for k, v in FILES.items()
+                if ('moneymanager' in qs and k.startswith('mm')) or ('zip' in qs and k.startswith('bs'))]
+        return route.fulfill(status=200, content_type='application/json', body=json.dumps({'files': hits}))
+    if m and q.get('alt') == ['media']:
+        return route.fulfill(status=200, content_type='application/octet-stream', body=open(FILES[m.group(1)]['path'], 'rb').read())
+    route.fulfill(status=400, body='{}')
+
+FAKE_GIS = """
+localStorage.setItem('sa-client-id', 'test-client.apps.googleusercontent.com');
+window.__scopes = [];
+window.google = { accounts: { oauth2: { initTokenClient: (cfg) => {
+  const c = { callback: cfg.callback, requestAccessToken(opt) { window.__scopes.push(opt.scope || cfg.scope); setTimeout(() => c.callback({ access_token: 'tok', expires_in: 3600, scope: opt.scope || cfg.scope }), 50); } };
+  return c; } } } };
+"""
+errors = []
+with sync_playwright() as pw:
+    b = pw.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox'])
+    ctx = b.new_context(); ctx.add_init_script(FAKE_GIS); ctx.route('https://www.googleapis.com/**', handle)
+    p = ctx.new_page(); p.set_viewport_size({'width': 1360, 'height': 900})
+    p.on('pageerror', lambda e: errors.append(str(e)))
+    p.goto(f'http://localhost:{PORT}/index.html')
+    p.fill('input[name=pin]', '2580'); p.fill('input[name=pin2]', '2580'); p.click('button[type=submit]')
+    p.wait_for_selector('#mm-drive'); p.click('#mm-drive'); p.wait_for_selector('#imp-ok')
+    print('1) 편한가계부 백업:', p.inner_text('.preview .tbl tbody').replace('\n', ' | '))
+    print('   요청 권한에 읽기 포함:', 'drive.readonly' in p.evaluate('window.__scopes.join(" ")'))
+    p.click('#imp-ok'); p.wait_for_selector('.kpis')
+    p.click('nav button[data-view=data]'); p.click('#bs-drive'); p.wait_for_selector('#bs-pw')
+    p.fill('#bs-pw input[name=pw]', '4321'); p.check('#bs-pw input[name=keep]'); p.click('#bs-pw button.primary')
+    p.wait_for_selector('#bs-ok'); print('2) 뱅샐 미리보기:', p.inner_text('#ingest .plan').split('\n')[1])
+    p.click('#bs-ok'); p.wait_for_selector('#snap-m')
+    print('3) 순자산:', p.inner_text('.kpi.hero').split('\n')[1])
+    p.click('nav button[data-view=data]'); p.click('#bs-drive'); p.wait_for_selector('#bs-ok')
+    print('4) 기억한 비밀번호로 바로 열림: True')
+    p.screenshot(path=f'{OUT}/drive_import.png', full_page=True)
+    b.close()
+print('ERRORS:', errors or '없음')

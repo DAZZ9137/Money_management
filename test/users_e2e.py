@@ -16,13 +16,13 @@ with sync_playwright() as p:
     pg.goto(f'{BASE}/index.html'); pg.wait_for_selector('.users')
     print('1) 이전 데이터 이전 — 사용자 목록:', pg.inner_text('.users').replace('\n', ' '))
     pg.fill('input[name=pin]', '1111'); pg.click('#unlock button'); pg.wait_for_selector('.shell')
-    print('   DAZZ 기존 PIN으로 열림:', pg.inner_text('.who'))
+    print('   DAZZ 기존 PIN으로 열림:', pg.inner_text('.who-chip'))
     # 3) 사용자 전환 → + 사용자 추가 → LaLa
     pg.click('#switch-btn'); pg.wait_for_selector('#add-user'); pg.click('#add-user')
     opts = pg.eval_on_selector_all('select[name=owner] option', 'els => els.map(e => e.textContent)')
     print('2) 추가 화면 선택지(이미 있는 DAZZ 제외):', opts)
     pg.fill('input[name=pin]', '2222'); pg.fill('input[name=pin2]', '2222'); pg.click('#setup button[type=submit]')
-    pg.wait_for_selector('#bk-out'); print('   LaLa 생성 후:', pg.inner_text('.who'))
+    pg.wait_for_selector('#bk-out'); print('   LaLa 생성 후:', pg.inner_text('.who-chip'))
     # 4) LaLa에 샘플 복원
     pg.set_input_files('#bk-in', BACKUP); pg.wait_for_selector('#bk-pin:not(.hidden)')
     pg.fill('#bk-pin input[name=pin]', BPIN); pg.click('#bk-pin button'); pg.wait_for_timeout(2500); pg.click('nav button[data-view=home]'); pg.wait_for_selector('.kpis')

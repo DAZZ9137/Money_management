@@ -6,39 +6,90 @@ async function inflateRaw(bytes) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-export async function unzip(buffer) {
+const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+export function crc32(u8) { let c = 0xffffffff; for (let i = 0; i < u8.length; i++) c = CRC_TABLE[(c ^ u8[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+
+/** ZIP 표준 암호(ZipCrypto) 해제. 비밀번호가 틀리면 null. */
+function zipDecrypt(data, password, check) {
+  let k0 = 0x12345678, k1 = 0x23456789, k2 = 0x34567890;
+  const crcByte = (c, b) => (CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8)) >>> 0;
+  const upd = (b) => {
+    k0 = crcByte(k0, b);
+    k1 = (Math.imul((k1 + (k0 & 0xff)) >>> 0, 134775813) + 1) >>> 0;
+    k2 = crcByte(k2, k1 >>> 24);
+  };
+  for (const b of new TextEncoder().encode(password)) upd(b);
+  const out = new Uint8Array(data.length);
+  for (let i = 0; i < data.length; i++) {
+    const t = (k2 | 2) & 0xffff;
+    const c = data[i] ^ ((Math.imul(t, t ^ 1) >>> 8) & 0xff);
+    out[i] = c; upd(c);
+  }
+  if (out[11] !== check) return null;
+  return out.subarray(12);
+}
+
+/** ZIP 읽기. password: 암호 걸린 ZIP(뱅크샐러드 내보내기)일 때. */
+export async function unzip(buffer, password = null) {
   const u8 = new Uint8Array(buffer);
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
   let eocd = -1;
   for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) {
     if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
   }
-  if (eocd < 0) throw new Error('엑셀(xlsx) 파일 형식이 아닙니다.');
+  if (eocd < 0) throw new Error('엑셀(xlsx)·ZIP 파일 형식이 아닙니다.');
   const count = dv.getUint16(eocd + 10, true);
   let p = dv.getUint32(eocd + 16, true);
   const files = {};
   const dec = new TextDecoder('utf-8');
   for (let n = 0; n < count; n++) {
-    if (dv.getUint32(p, true) !== 0x02014b50) throw new Error('엑셀 파일이 손상되었습니다.');
+    if (dv.getUint32(p, true) !== 0x02014b50) throw new Error('파일이 손상되었습니다.');
+    const flags = dv.getUint16(p + 8, true);
     const method = dv.getUint16(p + 10, true);
+    const mtime = dv.getUint16(p + 12, true), mdate = dv.getUint16(p + 14, true);
+    const crc = dv.getUint32(p + 16, true);
     const csize = dv.getUint32(p + 20, true);
     const nlen = dv.getUint16(p + 28, true), elen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true);
     const local = dv.getUint32(p + 42, true);
     const name = dec.decode(u8.subarray(p + 46, p + 46 + nlen));
     const lnlen = dv.getUint16(local + 26, true), lelen = dv.getUint16(local + 28, true);
     const start = local + 30 + lnlen + lelen;
-    files[name] = { method, data: u8.subarray(start, start + csize) };
+    let modified = `${(mdate >> 9) + 1980}-${String((mdate >> 5) & 15).padStart(2, '0')}-${String(mdate & 31).padStart(2, '0')}T${String(mtime >> 11).padStart(2, '0')}:${String((mtime >> 5) & 63).padStart(2, '0')}:00`;
+    // 확장 시간 필드(UT, UTC 초)가 있으면 한국 시각으로 바꿔 쓴다
+    for (let e = p + 46 + nlen; e + 4 <= p + 46 + nlen + elen;) {
+      const tag = dv.getUint16(e, true), sz = dv.getUint16(e + 2, true);
+      if (tag === 0x5455 && sz >= 5 && (u8[e + 4] & 1)) {
+        const d = new Date(dv.getUint32(e + 5, true) * 1000 + 9 * 3600e3);
+        modified = d.toISOString().slice(0, 19);
+      }
+      e += 4 + sz;
+    }
+    files[name] = { method, data: u8.subarray(start, start + csize), encrypted: !!(flags & 1), check: flags & 8 ? (mtime >> 8) & 0xff : crc >>> 24, crc, modified };
     p += 46 + nlen + elen + clen;
   }
+  async function bytes(name) {
+    const f = files[name];
+    if (!f) return null;
+    let data = f.data;
+    if (f.encrypted) {
+      if (method99(f)) throw new Error('지원하지 않는 암호 방식(AES)입니다.');
+      if (password == null) { const e = new Error('비밀번호가 필요한 파일입니다.'); e.code = 'password'; throw e; }
+      data = zipDecrypt(data, password, f.check);
+      if (!data) { const e = new Error('비밀번호가 맞지 않습니다.'); e.code = 'password'; throw e; }
+    }
+    const raw = f.method === 0 ? data : f.method === 8 ? await inflateRaw(data) : null;
+    if (!raw) throw new Error('지원하지 않는 압축 방식입니다.');
+    if (f.encrypted && crc32(raw) !== f.crc) { const e = new Error('비밀번호가 맞지 않습니다.'); e.code = 'password'; throw e; }
+    return raw;
+  }
+  const method99 = (f) => f.method === 99;
   return {
+    names: () => Object.keys(files),
+    info: (name) => files[name],
+    encrypted: () => Object.values(files).some((f) => f.encrypted),
     has: (name) => name in files,
-    async text(name) {
-      const f = files[name];
-      if (!f) return null;
-      const raw = f.method === 0 ? f.data : f.method === 8 ? await inflateRaw(f.data) : null;
-      if (!raw) throw new Error('지원하지 않는 압축 방식입니다.');
-      return dec.decode(raw);
-    },
+    bytes,
+    async text(name) { const b = await bytes(name); return b == null ? null : dec.decode(b); },
   };
 }
 
@@ -427,4 +478,152 @@ export function performance(vals, txs) {
       status: principal == null ? '원금 미설정' : start && v.date < start ? '기준일 이전 역산' : '확인' };
   });
   return { rows, ambiguous };
+}
+
+// ───────── 뱅크샐러드 내보내기 (자산·투자·대출 스냅샷) ─────────
+/** 뱅샐 ZIP(암호) 또는 풀어 둔 xlsx → { rows, exportedAt, inner } */
+export async function readBanksalad(buffer, password = null, fallbackDate = null) {
+  const zip = await unzip(buffer);
+  if (zip.has('xl/workbook.xml')) {
+    const r = await readXlsxRows(buffer, '뱅샐현황');
+    return { rows: r.rows, sheetNames: r.sheetNames, exportedAt: fallbackDate, inner: '' };
+  }
+  const name = zip.names().find((n) => /\.xlsx$/i.test(n));
+  if (!name) throw new Error('ZIP 안에 엑셀 파일이 없습니다.');
+  const inner = await unzip(buffer, password).then((z) => z.bytes(name));
+  const r = await readXlsxRows(inner, '뱅샐현황');
+  return { rows: r.rows, sheetNames: r.sheetNames, exportedAt: zip.info(name).modified, inner: name };
+}
+export async function zipNeedsPassword(buffer) {
+  const zip = await unzip(buffer);
+  return !zip.has('xl/workbook.xml') && zip.encrypted();
+}
+
+const BS_GROUP = {
+  '자유입출금 자산': '현금성', '현금 자산': '현금성', '전자금융 자산': '현금성', '신탁 자산': '저축',
+  '저축성 자산': '저축', '투자성 자산': '투자', '부동산': '부동산', '동산': '차량·동산',
+  '기타 실물 자산': '기타', '보험 자산': '보험', '연금 자산': '연금',
+};
+export const BS_GROUPS = ['현금성', '저축', '투자', '연금', '보험', '부동산', '차량·동산', '기타'];
+const num = (v) => (typeof v === 'number' ? v : amountOf(v));
+
+/** 뱅샐현황 시트 → 계좌·투자·대출·보험 목록. 고객정보·현금흐름 영역은 읽지 않는다. */
+export function parseBanksalad(rows) {
+  const at = (r, i) => (r ? r[i] : null);
+  const sec = (label) => rows.findIndex((r) => clean(at(r, 1)).replace(/\s/g, '') === label);
+  const iFin = sec('3.재무현황'), iIns = sec('4.보험현황'), iInv = sec('5.투자현황'), iLoan = sec('6.대출현황');
+  if (iFin < 0 || iInv < 0) return { ok: false, error: '뱅샐현황 시트에서 재무현황·투자현황 영역을 찾지 못했습니다.' };
+  const end = (from) => { const n = [iFin, iIns, iInv, iLoan, sec('7.연금현황'), rows.length].filter((x) => x > from); return Math.min(...n); };
+  const block = (from, headWord) => {
+    const slice = rows.slice(from + 1, end(from));
+    const h = slice.findIndex((r) => r && r.some((v) => clean(v) === headWord));
+    return h < 0 ? [] : slice.slice(h + 1);
+  };
+  const accounts = [];
+  let gl = '', gr = '';
+  for (const r of block(iFin, '항목')) {
+    if (!r) continue;
+    const a = clean(at(r, 1));
+    if (a === '총자산' || a === '순자산') break;
+    if (a) gl = a;
+    if (clean(at(r, 2))) accounts.push({ side: 'asset', bsGroup: gl, group: BS_GROUP[gl] || '기타', name: clean(at(r, 2)), amount: num(at(r, 4)) });
+    if (clean(at(r, 5))) gr = clean(at(r, 5));
+    if (clean(at(r, 6))) accounts.push({ side: 'debt', bsGroup: gr, group: '부채', name: clean(at(r, 6)), amount: num(at(r, 8)) });
+  }
+  const holdings = [];
+  for (const r of block(iInv, '투자상품종류')) {
+    if (!r || clean(at(r, 1)) === '총계' || clean(at(r, 1)) === '') { if (clean(at(r, 1)) === '총계') break; continue; }
+    holdings.push({ kind: clean(at(r, 1)), broker: clean(at(r, 2)), name: clean(at(r, 3)), principal: num(at(r, 5)), value: num(at(r, 6)),
+      returnPct: at(r, 7) === '' || at(r, 7) == null ? null : num(at(r, 7)), joined: cellDate(at(r, 8)), maturity: cellDate(at(r, 9)) });
+  }
+  const loans = [];
+  if (iLoan >= 0) for (const r of block(iLoan, '대출종류')) {
+    if (!r) continue;
+    if (clean(at(r, 1)) === '총계') break;
+    if (!clean(at(r, 3))) continue;
+    loans.push({ kind: clean(at(r, 1)), lender: clean(at(r, 2)), name: clean(at(r, 3)), principal: num(at(r, 5)), balance: num(at(r, 6)),
+      rate: at(r, 7) == null || at(r, 7) === '' ? null : num(at(r, 7)), opened: cellDate(at(r, 8)), maturity: cellDate(at(r, 9)) });
+  }
+  const insurance = [];
+  if (iIns >= 0) for (const r of block(iIns, '금융사')) {
+    if (!r) continue;
+    if (clean(at(r, 1)) === '총계') break;
+    if (!clean(at(r, 2))) continue;
+    insurance.push({ company: clean(at(r, 1)), name: clean(at(r, 2)), status: clean(at(r, 4)), paid: num(at(r, 5)), start: cellDate(at(r, 6)), end: cellDate(at(r, 7)) });
+  }
+  // 투자성 자산 중 보유 종목과 이름·금액이 맞지 않는 항목은 증권 계좌 예수금
+  const pool = holdings.map((h) => `${h.name}␟${Math.round(h.value)}`);
+  for (const a of accounts) {
+    if (a.group !== '투자') continue;
+    const k = `${a.name}␟${Math.round(a.amount)}`, i = pool.indexOf(k);
+    if (i >= 0) { pool.splice(i, 1); a.kind = '종목'; } else a.kind = '예수금';
+  }
+  // 마이너스통장: 자산 쪽 음수 잔액과 같은 금액의 대출이 있으면 부채 쪽만 센다
+  for (const a of accounts) {
+    if (a.side !== 'asset' || a.amount >= 0) continue;
+    if (accounts.some((d) => d.side === 'debt' && Math.round(d.amount) === Math.round(-a.amount))) a.dup = '부채의 마이너스통장과 같은 금액 — 한 번만 셈';
+  }
+  return { ok: accounts.length > 0, error: accounts.length ? '' : '재무현황 항목을 읽지 못했습니다.', accounts, holdings, loans, insurance };
+}
+
+/** 스냅샷 기준월: 1~7일에 내보냈으면 전월 말, 아니면 그달 */
+export function snapshotMonth(iso) {
+  if (!iso) return null;
+  const y = +iso.slice(0, 4), m = +iso.slice(5, 7), d = +iso.slice(8, 10);
+  if (d > 7) return iso.slice(0, 7);
+  const pm = m === 1 ? 12 : m - 1;
+  return `${m === 1 ? y - 1 : y}-${pad(pm)}`;
+}
+export const accountKey = (a) => `${a.group}|${a.name}`;
+
+/** 스냅샷 + 사용자 보정(지분·제외·수동 항목) → 자산군 합계와 순자산 */
+export function snapshotSummary(snap, cfg = {}) {
+  const conf = cfg.accounts || {};
+  const items = [];
+  for (const a of snap.accounts) {
+    const c = conf[accountKey(a)] || {};
+    const share = c.share ?? 100;
+    const excluded = a.dup ? a.dup : c.exclude ? '직접 제외' : '';
+    items.push({ ...a, share, excluded, value: excluded ? 0 : (a.amount * share) / 100, manual: false });
+  }
+  for (const m of cfg.manual || []) {
+    if (m.from && snap.month < m.from) continue;
+    if (m.to && snap.month > m.to) continue;
+    const share = m.share ?? 100;
+    items.push({ side: m.side, group: m.side === 'debt' ? '부채' : m.group || '기타', name: m.name, amount: m.amount, share, excluded: '', value: (m.amount * share) / 100, manual: true });
+  }
+  const groups = Object.fromEntries(BS_GROUPS.map((g) => [g, 0]));
+  let debt = 0;
+  for (const it of items) {
+    if (it.side === 'debt') debt += it.value;
+    else groups[it.group] = (groups[it.group] || 0) + it.value;
+  }
+  const assets = Object.values(groups).reduce((s, v) => s + v, 0);
+  const inv = snap.holdings.reduce((o, h) => ({ p: o.p + h.principal, v: o.v + h.value }), { p: 0, v: 0 });
+  return { month: snap.month, date: snap.exportedAt, groups, assets, debt, net: assets - debt, liquid: groups.현금성 + groups.저축,
+    invest: { principal: inv.p, value: inv.v, gain: inv.v - inv.p, pct: inv.p ? (inv.v / inv.p - 1) * 100 : null }, items };
+}
+
+/** 증권사·종목별 집계 */
+export function holdingsBy(holdings, key) {
+  const g = new Map();
+  for (const h of holdings) {
+    const k = key(h);
+    const o = g.get(k) || { name: k, principal: 0, value: 0, count: 0 };
+    o.principal += h.principal; o.value += h.value; o.count++;
+    g.set(k, o);
+  }
+  return [...g.values()].map((o) => ({ ...o, gain: o.value - o.principal, pct: o.principal ? (o.value / o.principal - 1) * 100 : null })).sort((a, b) => b.value - a.value);
+}
+
+/** 순자산 미래 추정: 월 저축액과 연 수익률(투자 자산에만), 대출은 잔액 유지 가정 */
+export function projectNetWorth({ net, investValue, monthlySave, annualReturn, years }) {
+  const r = Math.pow(1 + annualReturn / 100, 1 / 12) - 1;
+  const out = [{ year: 0, net }];
+  let inv = investValue, rest = net - investValue;
+  for (let m = 1; m <= years * 12; m++) {
+    inv = inv * (1 + r) + monthlySave;
+    if (m % 12 === 0) out.push({ year: m / 12, net: rest + inv });
+  }
+  return out;
 }

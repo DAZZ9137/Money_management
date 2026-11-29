@@ -1,6 +1,6 @@
-// 셀프자산관리 UI — 1단계: PIN 잠금, 엑셀 불러오기, 기기 저장(암호화), 백업, 홈·소비·거래·데이터 화면
+// 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.4.0';
+const APP_VERSION = '0.5.0';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><rect x="104" y="292" width="72" height="120" rx="20" fill="#f6f5f2" opacity=".55"/><rect x="220" y="220" width="72" height="192" rx="20" fill="#f6f5f2" opacity=".8"/><rect x="336" y="140" width="72" height="272" rx="20" fill="#f6f5f2"/><circle cx="372" cy="92" r="30" fill="#f2c14e"/></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -70,7 +70,7 @@ const S = {
   store: null, // { meta, transactions, flags, imports }
   view: 'home',
   ui: { month: null, spendMonth: null, cat: null, txMonth: '', txType: '', txQuery: '', txLimit: 200 },
-  pendingImport: null, pendingVal: null,
+  pendingImport: null, pendingVal: null, pendingBs: null,
   failCount: 0, lockedUntil: 0, hiddenAt: 0,
   users: [], uid: null, lockMode: 'unlock',
 };
@@ -79,6 +79,8 @@ const emptyStore = (owner) => ensureStore({ meta: { schema: 1, owner, createdAt:
 /** 예전 버전 데이터에 새 항목(평가액, 설정)을 채운다 */
 function ensureStore(st) {
   st.valuations ||= []; st.valuationImports ||= [];
+  st.snapshots ||= []; st.bsImports ||= [];
+  st.bsConfig = { accounts: {}, manual: [], ...(st.bsConfig || {}) };
   st.settings = { ...DEFAULT_SETTINGS, ...(st.settings || {}) };
   return st;
 }
@@ -203,10 +205,10 @@ const Sync = {
 };
 
 /** 버튼 클릭 안에서: 필요하면 구글 로그인 후 작업 실행 */
-async function withDrive(fn, { consent = false } = {}) {
+async function withDrive(fn, { consent = false, read = false } = {}) {
   try {
-    if (!Drive.hasToken() || consent) {
-      await Drive.requestToken({ consent, choose: !Sync.connected() });
+    if (!Drive.hasToken() || consent || (read && !Drive.canRead())) {
+      await Drive.requestToken({ consent, choose: !Sync.connected() && !S.profile?.drive?.email, read });
       const want = S.profile?.drive?.email;
       if (want) {
         const got = await Drive.email();
@@ -214,7 +216,7 @@ async function withDrive(fn, { consent = false } = {}) {
       }
     }
     await fn();
-  } catch (e) { Sync.fail(e); toast(e.message || '동기화 실패', 'error'); }
+  } catch (e) { if (e.code === 'auth' || !read) Sync.fail(e); toast(e.message || '드라이브 작업 실패', 'error'); }
 }
 
 async function otherUserWithEmail(email) {
@@ -227,11 +229,11 @@ async function otherUserWithEmail(email) {
 }
 
 function syncLine() {
-  if (!Sync.connected() && Sync.state === 'off') return '<div id="sync-line" class="sync off small">드라이브 연결 안 됨</div>';
+  if (!Sync.connected() && Sync.state === 'off') return '<div id="sync-line" class="sync off small" title="구글드라이브 연결 안 됨"><span class="dot"></span><span class="sync-label">드라이브 미연결</span></div>';
   const d = S.profile?.drive || {};
-  const label = { ok: `드라이브 동기화됨 · ${fmtTime(d.lastSync)}`, busy: Sync.msg, pending: '드라이브 저장 대기', login: '드라이브 로그인 필요', conflict: '드라이브와 내용이 다름', choose: '드라이브 데이터 선택 필요', needpin: '드라이브 PIN 확인 필요', error: '드라이브 오류' }[Sync.state] || '드라이브';
+  const label = { ok: `동기화됨 ${fmtTime(d.lastSync)}`, busy: Sync.msg, pending: '저장 대기', login: '로그인 필요', conflict: '내용 다름', choose: '데이터 선택 필요', needpin: 'PIN 확인 필요', error: '드라이브 오류' }[Sync.state] || '드라이브';
   const btn = { pending: '지금 저장', login: '로그인', conflict: '확인', choose: '확인', needpin: '확인', error: '다시 시도', ok: '동기화' }[Sync.state];
-  return `<div id="sync-line" class="sync ${Sync.state} small" title="${esc(Sync.msg)}"><span class="dot"></span><span>${esc(label)}</span>${btn ? `<button class="link" id="sync-btn">${btn}</button>` : ''}</div>`;
+  return `<div id="sync-line" class="sync ${Sync.state} small" title="구글드라이브: ${esc(Sync.msg || label)}"><span class="dot"></span><span class="sync-label">${esc(label)}</span>${btn ? `<button class="link" id="sync-btn">${btn}</button>` : ''}</div>`;
 }
 function bindSyncLine() {
   const b = $('#sync-btn');
@@ -261,7 +263,7 @@ async function loadUsers() {
 }
 
 function lock() {
-  S.key = null; S.store = null; S.profile = null; S.pendingImport = null;
+  S.key = null; S.store = null; S.profile = null; S.pendingImport = null; S.pendingBs = null; S.pendingVal = null;
   Drive.forget(); Sync.state = 'off'; Sync.remote = null; S.lockMode = 'unlock';
   renderLock();
 }
@@ -417,36 +419,37 @@ function hbars(items, { active, total } = {}) {
 }
 
 // ───────── 앱 셸 ─────────
-const NAV = [['home', '홈'], ['spend', '소비'], ['asset', '자산'], ['invest', '투자'], ['tx', '거래'], ['data', '설정']];
+const NAV = [['home', '홈'], ['asset', '자산'], ['invest', '투자'], ['spend', '소비'], ['tx', '거래'], ['outlook', '전망'], ['data', '설정']];
 function renderApp() {
   document.body.classList.remove('locked');
-  if (!S.store.transactions.length) S.view = 'data';
-  const months = [...new Set(S.store.transactions.map((t) => t.month))].sort();
+  const st = S.store;
+  if (!st.transactions.length && !st.snapshots.length) S.view = 'data';
+  const months = [...new Set(st.transactions.map((t) => t.month))].sort();
   if (!S.ui.month || !months.includes(S.ui.month)) S.ui.month = months.at(-1) || null;
   if (S.ui.spendMonth && !months.includes(S.ui.spendMonth)) S.ui.spendMonth = months.at(-1) || '';
   if (S.ui.spendMonth === null) S.ui.spendMonth = months.at(-1) || '';
+  if (!months.length && ['home', 'spend', 'tx'].includes(S.view)) S.view = st.snapshots.length ? 'asset' : 'data';
   $('#root').innerHTML = `
   <div class="shell">
-    <aside class="side">
-      <div class="brand">${LOGO} 셀프자산관리</div>
-      <div class="who">${esc(S.store.meta.owner)}</div>
-      <nav>${NAV.map(([k, l]) => `<button data-view="${k}" class="${S.view === k ? 'on' : ''}">${l}</button>`).join('')}</nav>
-      <div class="side-foot">
-        ${window.innerWidth >= 860 ? syncLine() : ''}
-        ${Sync.viewOnly() ? '<div class="small muted">조회 전용 기기</div>' : ''}
-        <div class="row tight"><button id="switch-btn" class="ghost">사용자 전환</button><button id="lock-btn" class="ghost">잠그기</button></div>
-        <div class="muted small">마지막 저장 ${S.store.meta.savedAt ? new Date(S.store.meta.savedAt).toLocaleString('ko-KR') : '-'}</div>
+    <header class="topbar">
+      <div class="brand">${LOGO}<span class="brand-name">셀프자산관리</span></div>
+      <nav class="tabs">${NAV.map(([k, l]) => `<button data-view="${k}" class="${S.view === k ? 'on' : ''}">${l}</button>`).join('')}</nav>
+      <div class="top-right">
+        ${syncLine()}
+        ${Sync.viewOnly() ? '<span class="pill">조회 전용</span>' : ''}
+        <span class="who-chip" title="마지막 저장 ${S.store.meta.savedAt ? new Date(S.store.meta.savedAt).toLocaleString('ko-KR') : '-'}">${esc(st.meta.owner)}</span>
+        <button id="switch-btn" class="ghost sm" title="다른 사용자로 전환">사용자 전환</button>
+        <button id="lock-btn" class="ghost sm" title="잠그기">잠금</button>
       </div>
-    </aside>
+    </header>
     <main id="main"></main>
   </div>`;
-  $('.side nav').onclick = (e) => { const b = e.target.closest('[data-view]'); if (b) { S.view = b.dataset.view; renderApp(); } };
+  $('.tabs').onclick = (e) => { const b = e.target.closest('[data-view]'); if (b) { S.view = b.dataset.view; renderApp(); window.scrollTo(0, 0); } };
   $('#lock-btn').onclick = lock;
   $('#switch-btn').onclick = lock;
   bindSyncLine();
   const main = $('#main');
-  ({ home: viewHome, spend: viewSpend, asset: viewAsset, invest: viewInvest, tx: viewTx, data: viewData })[S.view](main, months);
-  if (window.innerWidth < 860) { main.insertAdjacentHTML('afterbegin', `<div class="mobile-sync">${syncLine()}</div>`); bindSyncLine(); }
+  ({ home: viewHome, spend: viewSpend, asset: viewAsset, invest: viewInvest, tx: viewTx, outlook: viewOutlook, data: viewData })[S.view](main, months);
 }
 
 function monthSelect(id, months, value, { all = false } = {}) {
@@ -461,7 +464,26 @@ function delta(cur, prev, { goodUp = true, isPct = false } = {}) {
 }
 
 // ───────── 홈 ─────────
+function homeAssetStrip() {
+  const list = snapSummaries();
+  if (!list.length) return '';
+  const { sum } = list.at(-1), prev = list.at(-2)?.sum;
+  const issues = findIssues();
+  const hi = issues.filter((i) => i.level !== 'info').length;
+  return `<section class="kpis small-kpis asset-strip">
+    <div class="kpi"><div class="k-label">순자산 <span class="muted">· ${monthLabel(sum.month)}</span></div><div class="k-val">${man(sum.net)}원</div>${prev ? `<span class="delta ${sum.net >= prev.net ? 'good' : 'bad'}">직전 대비 ${signMan(sum.net - prev.net)}</span>` : ''}</div>
+    <div class="kpi"><div class="k-label">주식 평가손익</div><div class="k-val ${sum.invest.gain < 0 ? 'neg' : 'pos'}">${signMan(sum.invest.gain)}원</div><span class="delta">${signPct(sum.invest.pct)} · 평가 ${man(sum.invest.value)}</span></div>
+    <div class="kpi"><div class="k-label">총부채</div><div class="k-val neg">${man(sum.debt)}원</div><span class="delta">유동자산 ${man(sum.liquid)}</span></div>
+    <div class="kpi clickable" id="go-outlook"><div class="k-label">점검 결과</div><div class="k-val ${hi ? 'warn' : ''}">${issues.length}건</div><span class="delta">${hi ? `주의 이상 ${hi}건 · 전망 화면 →` : '전망 화면 →'}</span></div>
+  </section>`;
+}
 function viewHome(main, months) {
+  if (!months.length) {
+    main.innerHTML = `<header class="page-head"><h1>홈</h1></header>${homeAssetStrip()}<section class="card"><p class="muted">편한가계부 데이터를 넣으면 수입·지출 분석이 나옵니다.</p><button class="primary" id="go-data">데이터 넣기</button></section>`;
+    $('#go-data').onclick = () => { S.view = 'data'; renderApp(); };
+    if ($('#go-outlook')) $('#go-outlook').onclick = () => { S.view = 'outlook'; renderApp(); };
+    return;
+  }
   const flow = monthlyCashflow(S.store.transactions, S.store.flags);
   const i = flow.findIndex((r) => r.month === S.ui.month);
   const cur = flow[i], prev = flow[i - 1];
@@ -469,7 +491,7 @@ function viewHome(main, months) {
   const nonIncome = cur.nonIncome;
   const saved = savingsByMonth(S.store.transactions, S.store.settings.savingsKeywords)[S.ui.month] || 0;
   const vs = valuationSummary(S.store.valuations).at(-1);
-  const valCard = vs ? `<section class="kpis small-kpis">
+  const valCard = S.store.snapshots.length ? homeAssetStrip() : vs ? `<section class="kpis small-kpis">
     <div class="kpi"><div class="k-label">부동산 평가액 <span class="muted">· ${vs.date}</span></div><div class="k-val">${man(vs.groups.부동산)}원</div></div>
     <div class="kpi"><div class="k-label">주식 평가액</div><div class="k-val">${man(vs.groups.주식)}원</div></div>
     <div class="kpi"><div class="k-label">가상자산 평가액</div><div class="k-val">${man(vs.groups.가상자산)}원</div></div>
@@ -479,6 +501,7 @@ function viewHome(main, months) {
   const incSubs = S.ui.incCat ? incomeBySub(S.store.transactions, S.ui.month, S.ui.incCat, S.store.flags) : [];
   main.innerHTML = `
   <header class="page-head"><h1>홈</h1>${monthSelect('m-home', months, S.ui.month)}</header>
+  ${S.store.snapshots.length ? valCard : ''}
   <section class="kpis">
     <div class="kpi"><div class="k-label">수입</div><div class="k-val">${won(cur.income)}</div>${delta(cur.income, prev?.income)}</div>
     <div class="kpi"><div class="k-label">지출</div><div class="k-val">${won(cur.expense)}</div>${delta(cur.expense, prev?.expense, { goodUp: false })}</div>
@@ -486,10 +509,10 @@ function viewHome(main, months) {
     <div class="kpi"><div class="k-label">저축률</div><div class="k-val ${cur.savingRate < 10 ? 'warn' : ''}">${pct(cur.savingRate)}</div>${delta(cur.savingRate, prev?.savingRate, { isPct: true })}</div>
   </section>
   <p class="note">저축 구성: 저축·투자 계좌 납입 <b>${won(saved)}</b> / 기타 잔여 저축 <b>${won(cur.saving - saved)}</b> (납입액은 저축에 포함된 금액이며 따로 더하지 않음)${nonIncome ? ` · '소득 아님'으로 표시한 입금 ${won(nonIncome)}은 수입에서 뺐습니다` : ''}</p>
-  ${valCard}
+  ${S.store.snapshots.length ? '' : valCard}
   <section class="card">
-    <h2>월별 수입·지출</h2>
-    ${barChart({ labels: flow.map((r) => `${+r.month.slice(5)}월`), series: [{ name: '수입', values: flow.map((r) => r.income), color: 'var(--c-income)' }, { name: '지출', values: flow.map((r) => r.expense), color: 'var(--c-expense)' }] })}
+    <h2>월별 수입·지출 <span class="muted small">최근 12개월</span></h2>
+    ${(() => { const f = flow.slice(-12); return barChart({ labels: f.map((r) => `${+r.month.slice(5)}월`), series: [{ name: '수입', values: f.map((r) => r.income), color: 'var(--c-income)' }, { name: '지출', values: f.map((r) => r.expense), color: 'var(--c-expense)' }] }); })()}
   </section>
   <div class="grid2">
     <section class="card">
@@ -508,7 +531,8 @@ function viewHome(main, months) {
   </div>`;
   $('#m-home').onchange = (e) => { S.ui.month = e.target.value; renderApp(); };
   $('#go-spend').onclick = () => { S.view = 'spend'; S.ui.spendMonth = S.ui.month; S.ui.cat = null; renderApp(); };
-  if ($('#go-asset')) $('#go-asset').onclick = () => { S.view = 'asset'; renderApp(); };
+  if ($('#go-asset')) $('#go-asset').onclick = () => { S.view = 'asset'; S.ui.assetMode = 'sheet'; renderApp(); };
+  if ($('#go-outlook')) $('#go-outlook').onclick = () => { S.view = 'outlook'; renderApp(); };
   if ($('#inc-bars')) $('#inc-bars').onclick = (e) => { const b = e.target.closest('.hbar'); if (b) { S.ui.incCat = S.ui.incCat === b.dataset.name ? null : b.dataset.name; renderApp(); } };
 }
 
@@ -521,7 +545,7 @@ function viewSpend(main, months) {
   const cat = S.ui.cat;
   const total = cats.reduce((s, c) => s + c.amount, 0);
   const subs = cat ? spendingBySub(txs, m, cat) : [];
-  const trend = cat ? categoryTrend(txs, cat, months) : [];
+  const trend = cat ? categoryTrend(txs, cat, months.slice(-12)) : [];
   const avg = trend.length ? trend.reduce((s, r) => s + r.amount, 0) / trend.length : 0;
   const merchants = cat ? topMerchants(txs, m, cat, 12) : [];
   main.innerHTML = `
@@ -531,7 +555,7 @@ function viewSpend(main, months) {
     <section class="card"><h2>분류별 지출</h2>${hbars(cats, { active: cat, total })}</section>
     <section class="card">
       ${cat ? `
-      <h2>${esc(cat)} · 월별 추이 <span class="muted small">월평균 ${won(avg)}</span></h2>
+      <h2>${esc(cat)} · 최근 12개월 추이 <span class="muted small">월평균 ${won(avg)}</span></h2>
       ${barChart({ labels: trend.map((r) => `${+r.month.slice(5)}월`), series: [{ name: cat, values: trend.map((r) => r.amount), color: 'var(--c-accent)' }], height: 200 })}
       <h2 class="mt">${esc(cat)} · 소분류</h2>${hbars(subs)}
       <h2 class="mt">${esc(cat)} · 가맹점·내용 상위</h2>
@@ -559,7 +583,7 @@ function valDateSelect(id, dates) {
   if (!S.ui.valDate || !dates.includes(S.ui.valDate)) S.ui.valDate = dates.at(-1);
   return `<select id="${id}">${[...dates].reverse().map((d) => `<option ${d === S.ui.valDate ? 'selected' : ''}>${d}</option>`).join('')}</select>`;
 }
-function viewAsset(main) {
+function viewAssetSheet(main) {
   const sums = valuationSummary(S.store.valuations);
   if (!sums.length) return noValuations(main, '자산');
   const dates = sums.map((s) => s.date);
@@ -602,7 +626,7 @@ function viewAsset(main) {
 }
 
 // ───────── 투자 (원금 대비 평가액·수익률, 투자 흐름) ─────────
-function viewInvest(main, months) {
+function viewInvestSheet(main, months) {
   const st = S.store;
   const flowMonth = S.ui.flowMonth && months.includes(S.ui.flowMonth) ? S.ui.flowMonth : months.at(-1);
   S.ui.flowMonth = flowMonth;
@@ -709,18 +733,166 @@ function viewTx(main, months) {
 }
 
 // ───────── 데이터·설정 ─────────
-async function parseFiles(fileList) {
-  const out = [];
-  for (const file of fileList) {
+// ───────── 데이터 넣기: 편한가계부(백업·엑셀) + 뱅크샐러드(ZIP) 자동 판별 ─────────
+const isSqlite = (u8) => new TextDecoder('latin1').decode(u8.subarray(0, 15)) === 'SQLite format 3';
+async function ingest(items) {
+  const st = S.store;
+  const txFiles = [];
+  for (const it of items) {
+    const u8 = new Uint8Array(it.buffer);
+    const base = { name: it.name, lastModified: it.lastModified, origin: it.origin || '내 컴퓨터' };
     try {
-      const { rows, sheetName } = await readXlsxRows(await file.arrayBuffer());
-      const r = parseTransactions(rows, file.name);
-      out.push({ name: file.name, lastModified: file.lastModified, sheetName, ok: r.ok, error: r.error, skipped: r.skipped || 0, transactions: r.transactions });
+      if (/\.mmbak$/i.test(it.name) || isSqlite(u8)) {
+        const r = parseMoneyManagerBackup(it.buffer, it.name);
+        txFiles.push({ ...base, kind: '편한가계부 백업', sheetName: '전체 기간', ok: r.ok, error: r.error, transactions: r.transactions, note: r.adjust || r.future ? `잔액 수정 ${r.adjust}건·미래 예약 ${r.future}건 제외` : '' });
+        continue;
+      }
+      if (/\.zip$/i.test(it.name)) {
+        if (await zipNeedsPassword(it.buffer)) {
+          if (st.settings.bsPassword) { try { await loadBanksalad({ ...base, buffer: it.buffer }, st.settings.bsPassword); continue; } catch (e) { if (e.code !== 'password') throw e; } }
+          S.pendingBs = { ...base, buffer: it.buffer, needPassword: true };
+          continue;
+        }
+        await loadBanksalad({ ...base, buffer: it.buffer }, null);
+        continue;
+      }
+      const { rows, sheetName, sheetNames } = await readXlsxRows(it.buffer);
+      if (sheetNames.includes('뱅샐현황')) { await loadBanksalad({ ...base, buffer: it.buffer }, null); continue; }
+      const r = parseTransactions(rows, it.name);
+      txFiles.push({ ...base, kind: '편한가계부 엑셀', sheetName, ok: r.ok, error: r.error, transactions: r.transactions });
     } catch (err) {
-      out.push({ name: file.name, ok: false, error: err.message || '읽기 실패', transactions: [] });
+      txFiles.push({ ...base, kind: '알 수 없음', ok: false, error: err.message || '읽기 실패', transactions: [] });
     }
   }
-  return out;
+  if (txFiles.length) {
+    const okFiles = txFiles.filter((f) => f.ok);
+    S.pendingImport = { files: txFiles, plan: okFiles.length ? planImport(st.transactions, okFiles) : null };
+  }
+  S.view = 'data';
+  renderApp();
+  $('#ingest')?.scrollIntoView({ block: 'start' });
+}
+async function loadBanksalad(it, password) {
+  const r = await readBanksalad(it.buffer, password, it.lastModified ? new Date(it.lastModified + 9 * 3600e3).toISOString().slice(0, 19) : null);
+  const p = parseBanksalad(r.rows);
+  const exportedAt = r.exportedAt || today() + 'T00:00:00';
+  S.pendingBs = { ...it, needPassword: false, password, ok: p.ok, error: p.error, parsed: p, exportedAt, month: snapshotMonth(exportedAt) };
+}
+
+function ingestCard() {
+  const st = S.store, p = S.pendingImport, b = S.pendingBs, pr = S.profile || {};
+  const last = (x) => (x ? `<span class="muted small">마지막: ${esc(x.name)} (${fmtTime(x.modifiedTime)})</span>` : '');
+  let bsHtml = '';
+  if (b?.needPassword) bsHtml = `<div class="preview"><h3>뱅크샐러드 파일 · ${esc(b.name)}</h3>
+    <form id="bs-pw" class="inline-form"><label>내보낼 때 정한 비밀번호<input name="pw" type="password" required autocomplete="off"></label>
+    <label class="check inline"><input type="checkbox" name="keep"> 이 비밀번호 기억 (PIN으로 암호화해 보관)</label><button class="primary">열기</button><button type="button" class="ghost" id="bs-cancel">취소</button></form></div>`;
+  else if (b) {
+    const prevSnap = st.snapshots.find((x) => x.month === b.month);
+    const preview = b.ok ? snapshotSummary({ ...b.parsed, month: b.month, exportedAt: b.exportedAt }, st.bsConfig) : null;
+    bsHtml = `<div class="preview"><h3>뱅크샐러드 미리보기 · ${esc(b.name)}</h3>
+    ${b.ok ? `<ul class="plan">
+      <li>내보낸 시각 <b>${esc(fmtDateTime(b.exportedAt))}</b> → <label class="inline-label">기준월 <input type="month" id="bs-month" value="${b.month}"></label> ${prevSnap ? '<span class="warn">이 달 스냅샷을 새 파일로 바꿉니다</span>' : '<span class="muted">새 달</span>'}</li>
+      <li>계좌·자산 ${b.parsed.accounts.filter((a) => a.side === 'asset').length}개 · 부채 ${b.parsed.accounts.filter((a) => a.side === 'debt').length}개 · 보유 종목 ${b.parsed.holdings.length}개 · 대출 ${b.parsed.loans.length}건 · 보험 ${b.parsed.insurance.length}건</li>
+      ${b.parsed.accounts.filter((a) => a.dup).map((a) => `<li class="muted">${esc(a.name)} ${won(a.amount)}: ${esc(a.dup)}</li>`).join('')}
+      <li>순자산 미리보기 <b>${won(preview.net)}</b> (총자산 ${man(preview.assets)} − 부채 ${man(preview.debt)}, 지분·제외 보정 반영)</li>
+      <li class="muted">고객정보(이름·신용점수)와 가계부 내역 시트는 읽지 않습니다. 수입·지출은 편한가계부 기준입니다.</li>
+    </ul><div class="row"><button class="primary" id="bs-ok">저장</button><button class="ghost" id="bs-cancel">취소</button></div>` : `<p class="neg">${esc(b.error)}</p><button class="ghost" id="bs-cancel">닫기</button>`}</div>`;
+  }
+  const txHtml = p ? `<div class="preview">
+      <h3>편한가계부 미리보기</h3>
+      <table class="tbl"><thead><tr><th>파일</th><th>종류</th><th class="r">거래</th><th>결과</th></tr></thead><tbody>
+      ${p.files.map((f) => `<tr><td>${esc(f.name)}<div class="muted small">${esc(f.origin || '')}</div></td><td>${esc(f.kind || '')}</td><td class="r">${f.ok ? nf.format(f.transactions.length) : '-'}</td><td class="${f.ok ? '' : 'neg'}">${f.ok ? `읽음${f.note ? `<div class="muted small">${esc(f.note)}</div>` : ''}` : esc(f.error)}</td></tr>`).join('')}
+      </tbody></table>
+      ${p.plan ? `<ul class="plan">
+        <li>대상 기간: ${p.plan.months.length ? `${monthLabel(p.plan.months[0])} ~ ${monthLabel(p.plan.months.at(-1))} (${p.plan.months.length}개월)` : '없음'}</li>
+        <li>새로 추가되는 월 ${p.plan.newMonths.length}개 · 기존 내역을 교체하는 월 ${p.plan.replacedMonths.length}개</li>
+        <li>저장될 거래 ${nf.format(p.plan.incomingCount)}건 (같은 내용 중복 ${p.plan.duplicatesRemoved}건 제외) → 전체 ${nf.format(p.plan.merged.length)}건</li>
+        ${p.plan.conflicts.slice(0, 5).map((c) => `<li class="warn">${monthLabel(c.month)}이(가) 여러 파일에 있습니다. 나중에 수정된 <b>${esc(c.used)}</b>를 씁니다.</li>`).join('')}
+      </ul>
+      <div class="row"><button class="primary" id="imp-ok" ${p.plan.incomingCount ? '' : 'disabled'}>저장</button><button class="ghost" id="imp-cancel">취소</button></div>` : ''}
+    </div>` : '';
+  return `<section class="card ${Sync.viewOnly() ? 'hidden' : ''}" id="ingest">
+    <h2>데이터 넣기 <span class="muted small">매달 한 번</span></h2>
+    <div class="ingest-grid">
+      <div class="src">
+        <h3>① 편한가계부 <span class="muted small">수입·지출</span></h3>
+        <p class="muted small">편한가계부에서 <b>구글드라이브 백업</b>을 한 뒤 아래 버튼을 누르면, 드라이브에서 가장 최근 백업(.mmbak)을 찾아 전체 기간을 반영합니다.</p>
+        <div class="row"><button class="primary" id="mm-drive">드라이브에서 최신 백업 가져오기</button></div>${last(pr.lastMm)}
+      </div>
+      <div class="src">
+        <h3>② 뱅크샐러드 <span class="muted small">잔액·증권·대출</span></h3>
+        <p class="muted small">뱅크샐러드 <b>설정 → 데이터 내보내기 → 파일로 받기</b>로 받은 ZIP을 구글드라이브에 저장해 두면 버튼으로, 아니면 아래에 끌어다 놓으세요. 기간은 아무거나 괜찮고 <b>내보낸 날</b> 기준 잔액이 저장됩니다.</p>
+        <div class="row"><button id="bs-drive">드라이브에서 최신 파일 가져오기</button></div>${last(pr.lastBs)}
+      </div>
+    </div>
+    <label class="drop" id="drop">
+      <input type="file" id="file" accept=".xlsx,.mmbak,.zip" multiple hidden>
+      <b>파일을 끌어다 놓거나 눌러서 선택</b>
+      <span class="muted">편한가계부 백업(.mmbak)·엑셀(.xlsx), 뱅크샐러드 ZIP을 자동으로 구분합니다. 파일은 이 기기 안에서만 읽고 따로 보관하지 않습니다.</span>
+    </label>
+    ${bsHtml}${txHtml}
+    ${st.settings.bsPassword ? '<p class="muted small">뱅크샐러드 비밀번호를 기억하고 있습니다. <button class="link" id="bs-forget">잊기</button></p>' : ''}
+  </section>`;
+}
+function bindIngest() {
+  const st = S.store;
+  if (!$('#ingest')) return;
+  const fromFiles = async (files) => {
+    if (!files.length) return;
+    await ingest(await Promise.all([...files].map(async (f) => ({ name: f.name, lastModified: f.lastModified, buffer: await f.arrayBuffer() }))));
+  };
+  $('#file').onchange = (e) => fromFiles(e.target.files);
+  const drop = $('#drop');
+  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); fromFiles(e.dataTransfer.files); };
+  const fromDrive = (finder, key, what) => withDrive(async () => {
+    const f = await finder();
+    if (!f) return toast(`드라이브에서 ${what} 파일을 찾지 못했습니다.`, 'error');
+    toast(`${f.name} 내려받는 중…`);
+    const buf = await Drive.bytes(f.id);
+    S.profile[key] = { name: f.name, modifiedTime: f.modifiedTime, id: f.id };
+    await DB.set(kP(), S.profile);
+    await ingest([{ name: f.name, lastModified: Date.parse(f.modifiedTime), buffer: buf, origin: `구글드라이브 · ${fmtTime(f.modifiedTime)} 저장` }]);
+  }, { read: true });
+  $('#mm-drive').onclick = () => fromDrive(() => Drive.latestMoneyManagerBackup(), 'lastMm', '편한가계부 백업(.mmbak)');
+  $('#bs-drive').onclick = () => fromDrive(() => Drive.latestBanksalad(), 'lastBs', '뱅크샐러드 ZIP');
+  const p = S.pendingImport;
+  if (p?.plan) {
+    $('#imp-ok').onclick = async () => {
+      st.transactions = p.plan.merged;
+      st.imports.push({ at: new Date().toISOString(), files: p.files.filter((f) => f.ok).map((f) => f.name), months: p.plan.months, count: p.plan.incomingCount });
+      await persist();
+      S.pendingImport = null; S.ui.month = null; S.ui.spendMonth = null;
+      toast(`${p.plan.months.length}개월 ${nf.format(p.plan.incomingCount)}건을 저장했습니다.`, 'ok');
+      if (!S.pendingBs) S.view = 'home';
+      renderApp();
+    };
+  }
+  if ($('#imp-cancel')) $('#imp-cancel').onclick = () => { S.pendingImport = null; renderApp(); };
+  if ($('#bs-cancel')) $('#bs-cancel').onclick = () => { S.pendingBs = null; renderApp(); };
+  const pw = $('#bs-pw');
+  if (pw) pw.onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await loadBanksalad(S.pendingBs, pw.pw.value);
+      if (pw.keep.checked) { st.settings.bsPassword = pw.pw.value; await persist(); }
+      renderApp();
+    } catch (err) { toast(err.message || '열지 못했습니다.', 'error'); pw.pw.select(); }
+  };
+  if ($('#bs-forget')) $('#bs-forget').onclick = async () => { delete st.settings.bsPassword; await persist(); renderApp(); };
+  if ($('#bs-month')) $('#bs-month').onchange = (e) => { if (e.target.value) { S.pendingBs.month = e.target.value; renderApp(); } };
+  if ($('#bs-ok')) $('#bs-ok').onclick = async () => {
+    const b = S.pendingBs;
+    const snap = { id: hashId(`${b.month}␟${b.exportedAt}`), month: b.month, exportedAt: b.exportedAt, source: b.name, accounts: b.parsed.accounts, holdings: b.parsed.holdings, loans: b.parsed.loans, insurance: b.parsed.insurance };
+    st.snapshots = [...st.snapshots.filter((x) => x.month !== b.month), snap].sort((x, y) => x.month.localeCompare(y.month));
+    st.bsImports.push({ at: new Date().toISOString(), file: b.name, month: b.month, exportedAt: b.exportedAt });
+    await persist();
+    S.pendingBs = null; S.ui.snapMonth = b.month;
+    toast(`${monthLabel(b.month)} 자산 스냅샷을 저장했습니다.`, 'ok');
+    if (!S.pendingImport) S.view = 'asset';
+    renderApp();
+  };
 }
 
 function driveCard() {
@@ -781,31 +953,9 @@ function viewData(main) {
   main.innerHTML = `
   <header class="page-head"><h1>데이터·설정</h1></header>
   ${driveCard()}
+  ${ingestCard()}
   <section class="card ${Sync.viewOnly() ? 'hidden' : ''}">
-    <h2>편한가계부 엑셀 불러오기</h2>
-    <label class="drop" id="drop">
-      <input type="file" id="file" accept=".xlsx" multiple hidden>
-      <b>엑셀 파일을 끌어다 놓거나 눌러서 선택</b>
-      <span class="muted">여러 개를 한 번에 올릴 수 있습니다. 같은 달을 다시 올리면 그 달 내역을 새 파일로 교체합니다. 파일은 이 기기 안에서만 읽고 따로 보관하지 않습니다.</span>
-    </label>
-    ${p ? `
-    <div class="preview">
-      <h3>불러오기 미리보기</h3>
-      <table class="tbl"><thead><tr><th>파일</th><th>시트</th><th class="r">거래</th><th>결과</th></tr></thead><tbody>
-      ${p.files.map((f) => `<tr><td>${esc(f.name)}</td><td>${esc(f.sheetName || '-')}</td><td class="r">${f.ok ? nf.format(f.transactions.length) : '-'}</td><td class="${f.ok ? '' : 'neg'}">${f.ok ? '읽음' : esc(f.error)}</td></tr>`).join('')}
-      </tbody></table>
-      ${p.plan ? `<ul class="plan">
-        <li>대상 월: ${p.plan.months.map(monthLabel).join(', ') || '없음'}</li>
-        <li>새로 추가되는 월: ${p.plan.newMonths.length ? p.plan.newMonths.map(monthLabel).join(', ') : '없음'}</li>
-        <li>기존 내역을 교체하는 월: ${p.plan.replacedMonths.length ? p.plan.replacedMonths.map(monthLabel).join(', ') : '없음'}</li>
-        <li>저장될 거래 ${nf.format(p.plan.incomingCount)}건 (같은 내용 중복 ${p.plan.duplicatesRemoved}건 제외) → 전체 ${nf.format(p.plan.merged.length)}건</li>
-        ${p.plan.conflicts.map((c) => `<li class="warn">${monthLabel(c.month)}이(가) 여러 파일에 있습니다. 나중에 수정된 <b>${esc(c.used)}</b>를 쓰고 <b>${esc(c.dropped)}</b>는 제외합니다.</li>`).join('')}
-      </ul>
-      <div class="row"><button class="primary" id="imp-ok" ${p.plan.incomingCount ? '' : 'disabled'}>저장</button><button class="ghost" id="imp-cancel">취소</button></div>` : ''}
-    </div>` : ''}
-  </section>
-  <section class="card ${Sync.viewOnly() ? 'hidden' : ''}">
-    <h2>자산현황(평가액) 시트 불러오기</h2>
+    <h2>자산현황(평가액) 시트 불러오기 <span class="muted small">과거 기록용 · 선택</span></h2>
     <p class="muted">구글시트 자산현황을 <b>파일 → 다운로드 → Microsoft Excel(.xlsx)</b>로 받아 올리세요. A=구분, B=계좌, C=기준원금, D열부터 평가일인 탭(예: 평가액)을 읽습니다. 같은 평가일은 새 값으로 바뀝니다.</p>
     <div class="row"><label class="btn">엑셀 선택<input type="file" id="val-file" accept=".xlsx" hidden></label>
       ${S.pendingVal ? `<select id="val-sheet">${S.pendingVal.sheetNames.map((n) => `<option ${n === S.pendingVal.sheet ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>` : ''}</div>
@@ -821,7 +971,8 @@ function viewData(main) {
         <li>빠진 달 ${dc.gaps.length ? `<b class="warn">${dc.gaps.join(', ')}</b>` : '없음'}</li>
         <li>미분류 지출 ${dc.unclassified.length ? `<b class="warn">${dc.unclassified.length}건 (${won(dc.unclassified.reduce((s, t) => s + t.amount, 0))})</b>` : '없음'}</li>
         <li>소득 아님 표시 ${Object.values(st.flags).filter((f) => f.nonIncome).length}건</li>
-        <li>계좌 ${dc.accounts.length}개 (2단계에서 계좌 유형·소유자·기준 잔액을 지정합니다)</li>
+        <li>가계부 계좌 ${dc.accounts.length}개</li>
+        <li>뱅크샐러드 스냅샷 ${st.snapshots.length ? `<b>${st.snapshots.length}개월</b> (${st.snapshots.map((x) => x.month).join(', ')})` : '없음'}</li>
       </ul>
       ${dc.unclassified.length ? `<details><summary>미분류 지출 보기</summary><table class="tbl"><tbody>${dc.unclassified.map((t) => `<tr><td class="nowrap">${t.date.slice(0, 10)}</td><td>${esc(t.description)}</td><td class="r">${won(t.amount)}</td></tr>`).join('')}</tbody></table></details>` : ''}
       <h2 class="mt">불러오기 기록</h2>
@@ -874,29 +1025,7 @@ function viewData(main) {
     st.settings.savingsKeywords = split(e.target.sv.value); st.settings.investKeywords = split(e.target.iv.value);
     await persist(); toast('분석 기준을 저장했습니다.', 'ok');
   };
-  const handle = async (files) => {
-    if (!files.length) return;
-    const parsed = await parseFiles([...files]);
-    const okFiles = parsed.filter((f) => f.ok);
-    S.pendingImport = { files: parsed, plan: okFiles.length ? planImport(st.transactions, okFiles) : null };
-    renderApp();
-  };
-  $('#file').onchange = (e) => handle(e.target.files);
-  const drop = $('#drop');
-  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
-  drop.ondragleave = () => drop.classList.remove('over');
-  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); handle(e.dataTransfer.files); };
-  if (p?.plan) {
-    $('#imp-ok').onclick = async () => {
-      st.transactions = p.plan.merged;
-      st.imports.push({ at: new Date().toISOString(), files: p.files.filter((f) => f.ok).map((f) => f.name), months: p.plan.months, count: p.plan.incomingCount });
-      await persist();
-      S.pendingImport = null; S.ui.month = null; S.ui.spendMonth = null;
-      toast(`${p.plan.months.length}개월 ${nf.format(p.plan.incomingCount)}건을 저장했습니다.`, 'ok');
-      S.view = 'home'; renderApp();
-    };
-    $('#imp-cancel').onclick = () => { S.pendingImport = null; renderApp(); };
-  }
+  bindIngest();
   $('#bk-out').onclick = async () => {
     const vault = await encryptJson(S.key, S.salt, st);
     const blob = new Blob([JSON.stringify({ app: 'jasan-app', kind: 'backup', owner: st.meta.owner, exportedAt: new Date().toISOString(), vault })], { type: 'application/json' });
