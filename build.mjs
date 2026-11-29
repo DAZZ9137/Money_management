@@ -4,7 +4,7 @@ import { readFile, writeFile, mkdir, copyFile } from 'node:fs/promises';
 const strip = (s) => s.replace(/^import .*$/gm, '').replace(/^export\s+/gm, '');
 const core = strip(await readFile('src/core.js', 'utf8'));
 const sqlite = strip(await readFile('src/sqlite.js', 'utf8'));
-const views = await readFile('src/views_asset.js', 'utf8');
+const views = (await readFile('src/views_asset.js', 'utf8')) + '\n' + (await readFile('src/views_main.js', 'utf8'));
 const drive = await readFile('src/drive.js', 'utf8');
 const app = await readFile('src/app.js', 'utf8');
 const css = await readFile('src/style.css', 'utf8');

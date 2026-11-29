@@ -338,3 +338,57 @@ input[type=number], input[type=month] { border: 1px solid var(--line); backgroun
 .grid2.wide-right { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
 .grid2 > * { min-width: 0; }
 @media (max-width: 1000px) { .grid2, .grid2.wide-right { grid-template-columns: minmax(0, 1fr); } .grid2 > .card { margin-bottom: 0; } }
+
+/* v0.8 메뉴: 색 구분 버튼형 */
+.tabs { gap: 6px; }
+.tabs button { --tc: var(--brand); display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); padding: 7px 14px; border-radius: 999px; font-weight: 600; font-size: 13.5px; }
+.tabs button .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--tc); flex: none; }
+.tabs button:hover { border-color: var(--tc); background: color-mix(in srgb, var(--tc) 8%, var(--panel)); color: var(--ink); }
+.tabs button.on { background: var(--tc); border-color: var(--tc); color: #fff; }
+.tabs button.on .dot { background: #fff; }
+@media (max-width: 1100px) { .tabs button { padding: 6px 10px; font-size: 13px; } }
+@media (max-width: 860px) {
+  .tabs { gap: 0; padding: 4px 2px calc(4px + env(safe-area-inset-bottom)); }
+  .tabs button { flex: 1 1 0; flex-direction: column; gap: 3px; border: 0; border-radius: 10px; background: none; padding: 6px 0; font-size: 11.5px; min-width: 0; color: var(--ink2); }
+  .tabs button .dot { width: 6px; height: 6px; }
+  .tabs button.on { background: color-mix(in srgb, var(--tc) 14%, var(--panel)); color: var(--tc); }
+  .tabs button.on .dot { background: var(--tc); }
+}
+.tab-head { border-left: 5px solid var(--tc); padding: 2px 0 2px 14px; margin-bottom: 16px; }
+.tab-head h1 { margin-bottom: 4px; }
+.tab-head p { margin: 0 0 8px; }
+.subtabs { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.subtabs button { border-radius: 8px; padding: 6px 14px; font-size: 13px; border-color: var(--line); }
+.subtabs button.on { background: var(--ink); color: var(--panel); border-color: var(--ink); font-weight: 600; }
+.sub .page-head h1 { display: none; }
+.sub .page-head { justify-content: flex-end; margin-bottom: 10px; }
+.sub .page-head:empty { display: none; }
+.sub .rv-modeseg { display: none; }
+/* 홈 유형별 카드 */
+.cat-cards { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+.cat-card { --tc: var(--brand); display: grid; gap: 3px; text-align: left; background: var(--panel); border: 1px solid var(--line); border-top: 4px solid var(--tc); border-radius: var(--r); padding: 12px 14px; cursor: pointer; }
+.cat-card:hover { border-color: var(--tc); }
+.cc-k { font-size: 12.5px; font-weight: 700; color: var(--tc); }
+.cc-v { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.cc-s { font-size: 12px; color: var(--ink2); }
+@media (max-width: 1000px) { .cat-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 599px) { .cat-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* 바로가기 */
+.links { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 14px; }
+.links-k { font-size: 12.5px; font-weight: 600; color: var(--ink2); margin-right: 4px; }
+.linkbtn { display: inline-flex; align-items: center; gap: 4px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--c-accent); text-decoration: none; font-size: 13px; }
+.linkbtn:hover { border-color: var(--c-accent); }
+iframe.tv { width: 100%; border: 0; display: block; }
+/* 부동산·기타 */
+.estate h2 { margin: 0; }
+.est-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+.est-grid > div { display: grid; gap: 2px; background: var(--bg); border-radius: 8px; padding: 10px 12px; }
+.est-grid .k { font-size: 12px; color: var(--ink2); }
+.est-grid b { font-size: 16px; font-variant-numeric: tabular-nums; }
+@media (max-width: 700px) { .est-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.est-form label, .etc-form label { min-width: 150px; }
+.timeline { list-style: none; padding: 0; margin: 0; display: grid; gap: 0; }
+.timeline li { display: grid; grid-template-columns: 100px 1fr auto; gap: 12px; padding: 10px 0 10px 14px; border-left: 2px solid #8a6fb0; position: relative; }
+.timeline li::before { content: ''; position: absolute; left: -6px; top: 15px; width: 10px; height: 10px; border-radius: 50%; background: #8a6fb0; }
+.tl-d { font-variant-numeric: tabular-nums; color: var(--ink2); font-size: 13px; }
+.grid2 { margin-bottom: 16px; }

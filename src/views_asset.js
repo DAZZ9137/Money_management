@@ -58,7 +58,11 @@ function stackBars(labels, rows, groups) {
 // ───────── 공통 계산 ─────────
 function snapSummaries() {
   const st = S.store;
-  return [...st.snapshots].sort((a, b) => a.month.localeCompare(b.month)).map((s) => ({ snap: s, sum: snapshotSummary(s, st.bsConfig) }));
+  // 부동산 탭에서 입력한 '받은 보증금'(세입자에게 돌려줄 돈)은 뱅샐에 없으므로 부채로 더한다
+  const deposits = (st.estate?.props || []).filter((p) => p.tenantDeposit && p.role !== '매도 완료' && p.role !== '임차 보증금')
+    .map((p) => ({ side: 'debt', name: `${p.name} 받은 보증금`, amount: p.tenantDeposit, share: 100, from: null, estate: true }));
+  const cfg = { ...st.bsConfig, manual: [...(st.bsConfig.manual || []), ...deposits] };
+  return [...st.snapshots].sort((a, b) => a.month.localeCompare(b.month)).map((s) => ({ snap: s, sum: snapshotSummary(s, cfg) }));
 }
 /** 최근 완결된 달(진행 중인 이번 달 제외) 기준 평균 */
 function flowStats(n = 6) {
@@ -94,10 +98,11 @@ function bindModeTabs() {
 }
 
 // ───────── 자산 ─────────
-function viewAsset(main, months) {
-  if (S.ui.assetMode === 'sheet' && S.store.valuations.length) { viewAssetSheet(main, months); $('#main .page-head').insertAdjacentHTML('beforeend', modeTabs()); bindModeTabs(); return; }
+function viewAsset(main, months, opts = {}) {
+  const home = !!opts.home;
+  if (!home && S.ui.assetMode === 'sheet' && S.store.valuations.length) { viewAssetSheet(main, months); $('#main .page-head').insertAdjacentHTML('beforeend', modeTabs()); bindModeTabs(); return; }
   const list = snapSummaries().map((x) => ({ ...x, sum: applyScope(x.sum) }));
-  if (!list.length) return noSnapshot(main, '자산');
+  if (!list.length) return home ? viewHomeNoSnap(main, months) : noSnapshot(main, '자산');
   const sel = snapSelect('snap-m', list);
   const shownGroups = BS_GROUPS.filter((g) => assetScope().groups.includes(g));
   const idx = list.findIndex((x) => x.sum.month === S.ui.snapMonth);
@@ -144,7 +149,7 @@ function viewAsset(main, months) {
   }).join('');
 
   main.innerHTML = `
-  <header class="page-head"><h1>자산</h1><div class="row">${modeTabs()}${sel}</div></header>
+  <header class="page-head"><h1>${home ? '우리 자산 현황' : '자산'}</h1><div class="row">${home ? '' : modeTabs()}${sel}</div></header>
   ${scopeBar()}
   <p class="muted small">뱅크샐러드 내보내기 ${esc(fmtDateTime(snap.exportedAt))} 기준 · 지분·제외 보정 반영${snap.source ? ` · ${esc(snap.source)}` : ''}</p>
   <section class="kpis">
@@ -153,22 +158,24 @@ function viewAsset(main, months) {
     <div class="kpi"><div class="k-label">총부채</div><div class="k-val neg">${man(sum.debt)}원</div><span class="delta">자산 대비 ${pct(debtRatio)} · 월 이자 약 ${man(mi)}</span></div>
     <div class="kpi"><div class="k-label">유동자산 (현금성+저축)</div><div class="k-val ${cover != null && cover < 3 ? 'warn' : ''}">${man(sum.liquid)}원</div><span class="delta">${cover != null ? `월평균 지출의 ${cover.toFixed(1)}개월분` : '가계부를 넣으면 비상금 개월 수 계산'}</span></div>
   </section>
+  ${home ? homeCards(snap, sum) : ''}
   <div class="grid2">
     <section class="card"><h2>자산 구성 <span class="muted small">${esc(scopeLabel())}</span></h2>${donut(shownGroups.map((g) => ({ name: g, value: sum.groups[g], color: GROUP_COLOR[g] })), { center: man(sum.assets), sub: sum.scoped ? '범위 자산' : '총자산' })}</section>
     <section class="card"><h2>금융자산 구성 <span class="muted small">부동산·차량 제외</span></h2>${donut(finGroups.map((g) => ({ name: g === '투자' ? '투자(주식·예수금)' : g, value: sum.groups[g], color: GROUP_COLOR[g] })), { center: man(finTotal), sub: '금융자산' })}</section>
   </div>
   <section class="card"><h2>순자산 추이</h2>${trend}</section>
   ${change}
-  <section class="card flush">
+  ${home ? homeBottom() : `<section class="card flush">
     <div class="pad"><h2>부채 · 대출 현황 <span class="muted small">월 이자는 잔액×금리÷12 추정</span></h2></div>
     <div class="scroll"><table class="tbl"><thead><tr><th>대출</th><th class="r">잔액</th><th class="r">금리</th><th class="r">월 이자(추정)</th><th>만기</th><th class="r">상환율</th></tr></thead>
     <tbody>${loanRows || '<tr><td colspan="6" class="muted">대출이 없습니다.</td></tr>'}${loans.length ? `<tr class="sel"><td><b>합계</b></td><td class="r nowrap"><b>${won(loans.reduce((s, l) => s + l.balance, 0))}</b></td><td></td><td class="r nowrap"><b>${won(mi)}</b></td><td colspan="2" class="muted small">연 ${man(mi * 12)}원</td></tr>` : ''}</tbody></table></div>
   </section>
-  ${accountsCard(sum)}`;
+  ${accountsCard(sum)}`}`;
   $('#snap-m').onchange = (e) => { S.ui.snapMonth = e.target.value; renderApp(); };
   bindModeTabs();
   bindScopeBar();
   bindAccountsCard();
+  if (home) bindHome();
 }
 const fmtDateTime = (iso) => (iso ? iso.slice(0, 16).replace('T', ' ') : '-');
 
@@ -361,7 +368,7 @@ function findIssues() {
   return out.sort((a, b) => order[a.level] - order[b.level]);
 }
 
-function viewOutlook(main) {
+function viewOutlook(main, part = 'all') {
   const list = snapSummaries();
   const last = list.at(-1)?.sum;
   const fs = flowStats();
@@ -375,9 +382,10 @@ function viewOutlook(main) {
   const loans = list.at(-1)?.snap.loans || [];
   const mi = monthlyInterest(loans);
   const lv = { high: '긴급', warn: '주의', info: '참고' };
+  const showIssues = part !== 'future', showFuture = part !== 'issues';
   main.innerHTML = `
   <header class="page-head"><h1>전망·점검</h1></header>
-  <section class="card">
+  ${showIssues ? `<section class="card">
     <h2>점검 결과 <span class="muted small">${issues.length}건</span></h2>
     ${issues.length ? `<ul class="issues">${issues.map((i) => `<li class="iss ${i.level}"><span class="iss-lv">${lv[i.level]}</span><div><b>${esc(i.title)}</b><div class="muted small">${i.detail}</div></div></li>`).join('')}</ul>` : '<p class="muted">지금 눈에 띄는 문제는 없습니다.</p>'}
   </section>
@@ -399,8 +407,8 @@ function viewOutlook(main) {
       <ul class="facts">${loans.filter((l) => l.maturity).sort((a, b) => a.maturity.localeCompare(b.maturity)).map((l) => `<li><b>${l.maturity}</b> ${esc(l.name)} 만기 · ${man(l.balance)}원 <span class="pill ${dday(l.maturity) <= 180 ? 'neg' : ''}">D-${dday(l.maturity)}</span></li>`).join('') || '<li class="muted">대출 만기 정보가 없습니다.</li>'}
       ${(list.at(-1)?.snap.insurance || []).filter((i) => i.end && dday(i.end) <= 365 && dday(i.end) >= 0).map((i) => `<li><b>${i.end}</b> ${esc(i.name)} 보험 만기·갱신</li>`).join('')}</ul>
     </section>
-  </div>
-  <section class="card">
+  </div>` : ''}
+  ${showFuture ? `<section class="card">
     <h2>순자산 미래 추정</h2>
     <form id="proj-form" class="inline-form">
       <label>월 저축·투자액 (만원)<input name="save" type="number" value="${P.save}" step="10"></label>
@@ -414,8 +422,8 @@ function viewOutlook(main) {
     <tbody>${scen.map((s, i) => `<tr><td>${esc(s.name)}</td>${[1, 3, 5, P.years].filter((v, j, a) => v <= P.years && a.indexOf(v) === j).map((y) => `<td>${man(proj[i][y].net)}</td>`).join('')}</tr>`).join('')}</tbody></table>
     ${P.goal ? `<p class="note">${goalYear != null ? `기준 시나리오로 약 <b>${goalYear}년 후</b> 목표 ${P.goal}억원에 도달합니다.` : `기준 시나리오로는 ${P.years}년 안에 목표 ${P.goal}억원에 도달하지 못합니다.`}</p>` : ''}
     <p class="muted small">현재 순자산 ${man(net)}원에서 출발해, 매달 저축액이 금융투자 자산(현재 ${man(investV)}원)에 더해지고 그 부분만 수익률로 불어난다고 가정합니다. 부동산 시세·대출 잔액은 그대로 둡니다. 세금·물가는 반영하지 않은 단순 추정입니다.</p>` : '<p class="muted">뱅크샐러드 데이터를 넣으면 현재 순자산에서 출발하는 추정이 그려집니다.</p>'}
-  </section>`;
-  $('#proj-form').onsubmit = (e) => {
+  </section>` : ''}`;
+  if ($('#proj-form')) $('#proj-form').onsubmit = (e) => {
     e.preventDefault();
     const f = e.target;
     S.ui.proj = { save: Number(f.save.value) || 0, ret: Number(f.ret.value) || 0, years: Math.max(1, Math.min(30, Number(f.years.value) || 10)), goal: Number(f.goal.value) || 0 };
@@ -445,8 +453,8 @@ function viewReview(main) {
     return;
   }
   const mode = S.ui.rvMode || 'todo';
-  const modeSeg = `<div class="seg"><button data-mode2="todo" class="${mode === 'todo' ? 'on' : ''}">조치 목록</button><button data-mode2="guide" class="${mode === 'guide' ? 'on' : ''}">편한가계부 기준 가이드</button></div>`;
-  const bindMode = () => { main.querySelector('.page-head .seg').onclick = (e) => { const b = e.target.closest('[data-mode2]'); if (b) { S.ui.rvMode = b.dataset.mode2; renderApp(); } }; };
+  const modeSeg = `<div class="seg rv-modeseg"><button data-mode2="todo" class="${mode === 'todo' ? 'on' : ''}">조치 목록</button><button data-mode2="guide" class="${mode === 'guide' ? 'on' : ''}">편한가계부 기준 가이드</button></div>`;
+  const bindMode = () => { main.querySelector('.rv-modeseg').onclick = (e) => { const b = e.target.closest('[data-mode2]'); if (b) { S.ui.rvMode = b.dataset.mode2; renderApp(); } }; };
   if (mode === 'guide') {
     main.innerHTML = `<header class="page-head"><h1>분류 점검</h1>${modeSeg}</header>
     <p class="muted">편한가계부 분류를 기준으로, 같은 거래를 뱅샐이 어떻게 분류하고 있는지 맞춰 보고 뱅샐에서 무엇을 설정하면 되는지 정리했습니다. 왼쪽에서 분류를 고르면 오른쪽에 설명이 나옵니다.</p>
@@ -667,7 +675,7 @@ function bindScopeBar() {
 // ───────── 소비 흐름·경향 그래프 ─────────
 function vStack({ labels, series, height = 230, compact = false }) {
   const narrow = window.innerWidth < 860 || compact;
-  const W = narrow ? 400 : 760, H = narrow ? Math.round(height * 0.85) : height, L = narrow ? 44 : 56, R = 8, T = 12, B = 30;
+  const W = narrow ? 400 : 760, H = narrow ? Math.round(height * 0.85) : height, L = narrow ? 54 : 60, R = 8, T = 12, B = 30;
   const totals = labels.map((_, i) => series.reduce((s, x) => s + Math.max(0, x.values[i] || 0), 0));
   const max = Math.max(1, ...totals), step = niceStep(max), top = Math.ceil(max / step) * step;
   const y = (v) => T + (H - T - B) * (1 - v / top);

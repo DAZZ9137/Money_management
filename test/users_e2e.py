@@ -25,7 +25,7 @@ with sync_playwright() as p:
     pg.wait_for_selector('#bk-out'); print('   LaLa 생성 후:', pg.inner_text('.who-chip'))
     # 4) LaLa에 샘플 복원
     pg.set_input_files('#bk-in', BACKUP); pg.wait_for_selector('#bk-pin:not(.hidden)')
-    pg.fill('#bk-pin input[name=pin]', BPIN); pg.click('#bk-pin button'); pg.wait_for_timeout(2500); pg.click('nav button[data-view=home]'); pg.wait_for_selector('.kpis')
+    pg.fill('#bk-pin input[name=pin]', BPIN); pg.click('#bk-pin button'); pg.wait_for_timeout(2500); pg.click('nav button[data-view=cash]'); pg.click('.subtabs button[data-sub=flow]'); pg.wait_for_selector('.kpis')
     print('3) LaLa 9월 수입:', pg.inner_text('.kpis').split('\n')[1])
     # 5) DAZZ로 전환 → LaLa 데이터 안 보임
     pg.click('#switch-btn'); pg.wait_for_selector('.users')

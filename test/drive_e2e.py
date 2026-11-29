@@ -66,7 +66,7 @@ def page(ctx, w=1360, h=900):
     p.goto(URL); return p
 
 def kpi(p):
-    p.click('nav button[data-view=home]'); p.wait_for_selector('.kpis')
+    p.click('nav button[data-view=cash]'); p.click('.subtabs button[data-sub=flow]'); p.wait_for_selector('.kpis')
     return p.inner_text('.kpis').split('\n')[1]
 
 with sync_playwright() as pw:
@@ -86,7 +86,7 @@ with sync_playwright() as pw:
 
     # 2) PC: 수입 한 건을 소득 아님으로 표시 → 자동 업로드
     before = [v['modifiedTime'] for v in FS.values() if v['name'] == 'LaLa.json'][0]
-    pc.click('nav button[data-view=tx]'); pc.select_option('#f-type', '수입')
+    pc.click('nav button[data-view=cash]'); pc.click('.subtabs button[data-sub=tx]'); pc.select_option('#f-type', '수입')
     pc.wait_for_timeout(300); pc.locator('tbody input[type=checkbox]').first.check()
     pc.wait_for_selector('.sync.ok'); pc.wait_for_timeout(500)
     after = [v['modifiedTime'] for v in FS.values() if v['name'] == 'LaLa.json'][0]
@@ -115,7 +115,7 @@ with sync_playwright() as pw:
     print('4) 폰 PIN 통일:', True)
 
     # 5) PC에서 표시 해제 → 폰에서 동기화 → 반영
-    pc.click('nav button[data-view=tx]'); pc.select_option('#f-type', '수입')
+    pc.click('nav button[data-view=cash]'); pc.click('.subtabs button[data-sub=tx]'); pc.select_option('#f-type', '수입')
     pc.wait_for_timeout(300); pc.locator('tbody input[type=checkbox]').first.uncheck()
     pc.wait_for_selector('.sync.ok'); pc.wait_for_timeout(500)
     ph.wait_for_selector('#sync-btn'); ph.click('#sync-btn'); ph.wait_for_timeout(1500)

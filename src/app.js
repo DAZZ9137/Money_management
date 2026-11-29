@@ -1,6 +1,6 @@
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.7.1';
+const APP_VERSION = '0.8.0';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><rect x="104" y="292" width="72" height="120" rx="20" fill="#f6f5f2" opacity=".55"/><rect x="220" y="220" width="72" height="192" rx="20" fill="#f6f5f2" opacity=".8"/><rect x="336" y="140" width="72" height="272" rx="20" fill="#f6f5f2"/><circle cx="372" cy="92" r="30" fill="#f2c14e"/></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -390,7 +390,7 @@ function niceStep(max) {
 }
 function barChart({ labels, series, height = 240, onClick, compact = false }) {
   const narrow = window.innerWidth < 860 || compact;
-  const W = narrow ? 400 : 760, H = narrow ? Math.round(height * 0.8) : height, L = narrow ? 44 : 56, R = 8, T = 16, B = 34;
+  const W = narrow ? 400 : 760, H = narrow ? Math.round(height * 0.8) : height, L = narrow ? 54 : 60, R = 8, T = 16, B = 34;
   const max = Math.max(1, ...series.flatMap((s) => s.values));
   const step = niceStep(max), top = Math.ceil(max / step) * step;
   const y = (v) => T + (H - T - B) * (1 - v / top);
@@ -422,22 +422,22 @@ function hbars(items, { active, total } = {}) {
 }
 
 // ───────── 앱 셸 ─────────
-const NAV = [['home', '홈'], ['asset', '자산'], ['invest', '투자'], ['spend', '소비'], ['tx', '거래'], ['review', '분류'], ['outlook', '전망'], ['data', '설정']];
 function renderApp() {
   document.body.classList.remove('locked');
   const st = S.store;
+  if (ALIAS[S.view]) { const a = ALIAS[S.view]; S.view = a[0]; if (a[1]) (S.ui.sub ||= {})[a[0]] = a[1]; }
+  if (!TABS.some((t) => t.k === S.view)) S.view = 'home';
   if (!st.transactions.length && !st.snapshots.length) S.view = 'data';
   const months = [...new Set(st.transactions.map((t) => t.month))].sort();
   if (!S.ui.month || !months.includes(S.ui.month)) S.ui.month = months.at(-1) || null;
   if (S.ui.spendMonth && !months.includes(S.ui.spendMonth)) S.ui.spendMonth = months.at(-1) || '';
   if (S.ui.spendMonth === null) S.ui.spendMonth = months.at(-1) || '';
-  if (!months.length && ['home', 'spend', 'tx'].includes(S.view)) S.view = st.snapshots.length ? 'asset' : 'data';
-  if (S.view === 'review' && !st.bsLedger.length && !st.snapshots.length) S.view = 'data';
+  const hasPane = (st.transactions.length || st.snapshots.length) && S.view !== 'home';
   $('#root').innerHTML = `
   <div class="shell">
     <header class="topbar">
       <div class="brand">${LOGO}<span class="brand-name">셀프자산관리</span></div>
-      <nav class="tabs">${NAV.map(([k, l]) => `<button data-view="${k}" class="${S.view === k ? 'on' : ''}">${l}</button>`).join('')}</nav>
+      <nav class="tabs">${TABS.map((t) => `<button data-view="${t.k}" class="${S.view === t.k ? 'on' : ''}" style="--tc:${t.c}" title="${t.full}"><i class="dot"></i><span class="tl">${t.l}</span></button>`).join('')}</nav>
       <div class="top-right">
         ${syncLine()}
         ${Sync.viewOnly() ? '<span class="pill">조회 전용</span>' : ''}
@@ -446,8 +446,8 @@ function renderApp() {
         <button id="lock-btn" class="ghost sm" title="잠그기">잠금</button>
       </div>
     </header>
-    <div class="body ${st.transactions.length || st.snapshots.length ? 'with-pane' : ''}">
-      ${st.transactions.length || st.snapshots.length ? `<aside class="pane">${summaryPane()}</aside>` : ''}
+    <div class="body ${hasPane ? 'with-pane' : ''}">
+      ${hasPane ? `<aside class="pane">${summaryPane()}</aside>` : ''}
       <main id="main"></main>
     </div>
   </div>`;
@@ -457,7 +457,7 @@ function renderApp() {
   bindSyncLine();
   bindPane();
   const main = $('#main');
-  ({ home: viewHome, spend: viewSpend, asset: viewAsset, invest: viewInvest, tx: viewTx, review: viewReview, outlook: viewOutlook, data: viewData })[S.view](main, months);
+  ({ home: viewHomeTab, cash: viewCash, invest: viewInvestTab, estate: viewEstate, finance: viewFinance, etc: viewEtc, check: viewCheck, data: viewData })[S.view](main, months);
 }
 
 function monthSelect(id, months, value, { all = false } = {}) {
@@ -575,7 +575,7 @@ function viewSpend(main, months) {
   $('#m-spend').onchange = (e) => { S.ui.spendMonth = e.target.value; renderApp(); };
   main.querySelector('.hbars').onclick = (e) => { const b = e.target.closest('.hbar'); if (b) { S.ui.cat = b.dataset.name; renderApp(); } };
   bindSpendTrends();
-  if ($('#go-guide')) $('#go-guide').onclick = (e) => { S.ui.gCat = e.target.dataset.g; S.ui.rvMode = 'guide'; S.view = 'review'; renderApp(); window.scrollTo(0, 0); };
+  if ($('#go-guide')) $('#go-guide').onclick = (e) => { S.ui.gCat = e.target.dataset.g; go('check', 'guide'); };
 }
 
 // ───────── 자산 (평가액 시트 기준) ─────────
@@ -945,7 +945,7 @@ function bindIngest() {
       await persist();
       S.pendingImport = null; S.ui.month = null; S.ui.spendMonth = null;
       toast(`${p.plan.months.length}개월 ${nf.format(p.plan.incomingCount)}건을 저장했습니다.`, 'ok');
-      if (!S.pendingBs) S.view = 'home';
+      if (!S.pendingBs) { S.view = st.snapshots.length ? 'home' : 'cash'; (S.ui.sub ||= {}).cash = 'flow'; }
       renderApp();
     };
   }
@@ -1033,6 +1033,7 @@ function viewData(main) {
   <header class="page-head"><h1>데이터·설정</h1></header>
   ${driveCard()}
   ${ingestCard()}
+  ${st.snapshots.length ? accountsCard(snapSummaries().at(-1).sum) : ''}
   <section class="card ${Sync.viewOnly() ? 'hidden' : ''}">
     <h2>자산현황(평가액) 시트 불러오기 <span class="muted small">과거 기록용 · 선택</span></h2>
     <p class="muted">구글시트 자산현황을 <b>파일 → 다운로드 → Microsoft Excel(.xlsx)</b>로 받아 올리세요. A=구분, B=계좌, C=기준원금, D열부터 평가일인 탭(예: 평가액)을 읽습니다. 같은 평가일은 새 값으로 바뀝니다.</p>
@@ -1081,6 +1082,7 @@ function viewData(main) {
   </div>`;
 
   bindDriveCard();
+  bindAccountsCard();
   const loadVal = async (buf, sheet) => {
     const r = await readXlsxRows(buf, sheet ?? '평가액');
     const p = parseValuationSheet(r.rows);
