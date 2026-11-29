@@ -51,6 +51,12 @@ with sync_playwright() as pw:
     print('3) 순자산:', p.inner_text('.kpi.hero').split('\n')[1])
     p.click('nav button[data-view=data]'); p.click('#bs-drive'); p.wait_for_selector('#bs-ok')
     print('4) 기억한 비밀번호로 바로 열림: True')
+    p.click('#bs-cancel'); p.wait_for_selector('#src-check')
+    p.click('#src-check'); p.wait_for_timeout(800)
+    print('5) 새 파일 없을 때:', p.inner_text('#toasts'))
+    FILES['mm1']['modifiedTime'] = '2026-12-31T10:00:00Z'; FILES['bs1']['modifiedTime'] = '2026-12-31T10:00:00Z'
+    p.click('#src-check'); p.wait_for_timeout(1500)
+    print('6) 새 백업·ZIP 자동 반영:', p.inner_text('#toasts').split('\n')[-1])
     p.screenshot(path=f'{OUT}/drive_import.png', full_page=True)
     b.close()
 print('ERRORS:', errors or '없음')

@@ -229,3 +229,4 @@ label.check.inline { display: inline-flex; margin: 0; gap: 4px; font-size: 12.5p
 input[type=number], input[type=month] { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 8px 10px; min-width: 0; }
 .asset-strip { margin-bottom: 12px; }
 @media (max-width: 860px) { .donut { grid-template-columns: 1fr; justify-items: center; } .dlegend { width: 100%; } .h-row { grid-template-columns: 74px 1fr 44px 60px; } }
+.mt-s { margin-top: 12px; }
