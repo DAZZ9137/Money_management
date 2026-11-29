@@ -1,6 +1,6 @@
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.5.1';
+const APP_VERSION = '0.6.0';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><rect x="104" y="292" width="72" height="120" rx="20" fill="#f6f5f2" opacity=".55"/><rect x="220" y="220" width="72" height="192" rx="20" fill="#f6f5f2" opacity=".8"/><rect x="336" y="140" width="72" height="272" rx="20" fill="#f6f5f2"/><circle cx="372" cy="92" r="30" fill="#f2c14e"/></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -79,7 +79,7 @@ const emptyStore = (owner) => ensureStore({ meta: { schema: 1, owner, createdAt:
 /** 예전 버전 데이터에 새 항목(평가액, 설정)을 채운다 */
 function ensureStore(st) {
   st.valuations ||= []; st.valuationImports ||= [];
-  st.snapshots ||= []; st.bsImports ||= [];
+  st.snapshots ||= []; st.bsImports ||= []; st.bsLedger ||= []; st.bsReview ||= {};
   st.bsConfig = { accounts: {}, manual: [], ...(st.bsConfig || {}) };
   st.settings = { ...DEFAULT_SETTINGS, ...(st.settings || {}) };
   return st;
@@ -420,7 +420,7 @@ function hbars(items, { active, total } = {}) {
 }
 
 // ───────── 앱 셸 ─────────
-const NAV = [['home', '홈'], ['asset', '자산'], ['invest', '투자'], ['spend', '소비'], ['tx', '거래'], ['outlook', '전망'], ['data', '설정']];
+const NAV = [['home', '홈'], ['asset', '자산'], ['invest', '투자'], ['spend', '소비'], ['tx', '거래'], ['review', '분류'], ['outlook', '전망'], ['data', '설정']];
 function renderApp() {
   document.body.classList.remove('locked');
   const st = S.store;
@@ -430,6 +430,7 @@ function renderApp() {
   if (S.ui.spendMonth && !months.includes(S.ui.spendMonth)) S.ui.spendMonth = months.at(-1) || '';
   if (S.ui.spendMonth === null) S.ui.spendMonth = months.at(-1) || '';
   if (!months.length && ['home', 'spend', 'tx'].includes(S.view)) S.view = st.snapshots.length ? 'asset' : 'data';
+  if (S.view === 'review' && !st.bsLedger.length && !st.snapshots.length) S.view = 'data';
   $('#root').innerHTML = `
   <div class="shell">
     <header class="topbar">
@@ -450,7 +451,7 @@ function renderApp() {
   $('#switch-btn').onclick = lock;
   bindSyncLine();
   const main = $('#main');
-  ({ home: viewHome, spend: viewSpend, asset: viewAsset, invest: viewInvest, tx: viewTx, outlook: viewOutlook, data: viewData })[S.view](main, months);
+  ({ home: viewHome, spend: viewSpend, asset: viewAsset, invest: viewInvest, tx: viewTx, review: viewReview, outlook: viewOutlook, data: viewData })[S.view](main, months);
 }
 
 function monthSelect(id, months, value, { all = false } = {}) {
@@ -777,14 +778,17 @@ async function loadBanksalad(it, password) {
   const r = await readBanksalad(it.buffer, password, it.lastModified ? new Date(it.lastModified + 9 * 3600e3).toISOString().slice(0, 19) : null);
   const p = parseBanksalad(r.rows);
   const exportedAt = r.exportedAt || today() + 'T00:00:00';
-  S.pendingBs = { ...it, needPassword: false, password, ok: p.ok, error: p.error, parsed: p, exportedAt, month: snapshotMonth(exportedAt) };
+  const led = parseBanksaladLedger(r.ledgerRows || []);
+  S.pendingBs = { ...it, needPassword: false, password, ok: p.ok, error: p.error, parsed: p, exportedAt, month: snapshotMonth(exportedAt),
+    ledger: led.rows, range: ledgerRange(r.inner) || ledgerRange(it.name) };
 }
 
 function saveSnapshot(b) {
   const st = S.store;
   const snap = { id: hashId(`${b.month}␟${b.exportedAt}`), month: b.month, exportedAt: b.exportedAt, source: b.name, accounts: b.parsed.accounts, holdings: b.parsed.holdings, loans: b.parsed.loans, insurance: b.parsed.insurance };
   st.snapshots = [...st.snapshots.filter((x) => x.month !== b.month), snap].sort((x, y) => x.month.localeCompare(y.month));
-  st.bsImports.push({ at: new Date().toISOString(), file: b.name, month: b.month, exportedAt: b.exportedAt });
+  st.bsImports.push({ at: new Date().toISOString(), file: b.name, month: b.month, exportedAt: b.exportedAt, ledger: b.ledger?.length || 0 });
+  if (b.ledger?.length) { st.bsLedger = mergeLedger(st.bsLedger, b.ledger, b.range); st.bsLedgerAt = new Date().toISOString(); }
 }
 async function markApplied(key, meta) { (S.profile.applied ||= {})[key] = meta; await DB.set(kP(), S.profile); }
 const autoSources = () => !Sync.viewOnly() && S.profile?.driveRead && S.profile.autoSources !== false && Drive.canRead();
@@ -855,7 +859,8 @@ function ingestCard() {
       <li>계좌·자산 ${b.parsed.accounts.filter((a) => a.side === 'asset').length}개 · 부채 ${b.parsed.accounts.filter((a) => a.side === 'debt').length}개 · 보유 종목 ${b.parsed.holdings.length}개 · 대출 ${b.parsed.loans.length}건 · 보험 ${b.parsed.insurance.length}건</li>
       ${b.parsed.accounts.filter((a) => a.dup).map((a) => `<li class="muted">${esc(a.name)} ${won(a.amount)}: ${esc(a.dup)}</li>`).join('')}
       <li>순자산 미리보기 <b>${won(preview.net)}</b> (총자산 ${man(preview.assets)} − 부채 ${man(preview.debt)}, 지분·제외 보정 반영)</li>
-      <li class="muted">고객정보(이름·신용점수)와 가계부 내역 시트는 읽지 않습니다. 수입·지출은 편한가계부 기준입니다.</li>
+      <li>가계부 내역 ${nf.format(b.ledger?.length || 0)}건${b.range ? ` (${b.range.from} ~ ${b.range.to})` : ''} → <b>분류</b> 탭의 분류 점검에 사용 (수입·지출 통계는 편한가계부 기준 유지)</li>
+      <li class="muted">고객정보(이름·신용점수) 영역은 읽지 않습니다.</li>
     </ul><div class="row"><button class="primary" id="bs-ok">저장</button><button class="ghost" id="bs-cancel">취소</button></div>` : `<p class="neg">${esc(b.error)}</p><button class="ghost" id="bs-cancel">닫기</button>`}</div>`;
   }
   const txHtml = p ? `<div class="preview">

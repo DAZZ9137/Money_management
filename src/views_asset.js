@@ -419,3 +419,86 @@ function viewOutlook(main) {
     renderApp();
   };
 }
+
+// ───────── 분류 점검 (뱅샐 가계부를 뱅샐 앱에서 고칠 목록) ─────────
+const RV_KIND = { income: '수입 누락', expense: '지출 누락', uncat: '미분류 지출', inconsistent: '분류 일관성', tidy: '정리', invest: '투자 이체', unlinked: '계좌 연결', 'check-in': '확인 필요', 'check-out': '확인 필요' };
+const RV_FILTER = [['all', '전체'], ['income', '수입 누락'], ['expense', '지출 누락'], ['uncat', '미분류 지출'], ['tidy', '정리·일관성'], ['unlinked', '계좌 연결'], ['check', '확인 필요']];
+const RV_GROUP = { income: 'income', expense: 'expense', uncat: 'uncat', inconsistent: 'tidy', tidy: 'tidy', invest: 'tidy', unlinked: 'unlinked', 'check-in': 'check', 'check-out': 'check' };
+let rvCache = { key: '', a: null };
+function ledgerAnalysis() {
+  const st = S.store;
+  const key = `${st.bsLedger.length}␟${st.bsLedgerAt}␟${st.settings.ledgerOwner || ''}`;
+  if (rvCache.key !== key) rvCache = { key, a: analyzeLedger(st.bsLedger, { owner: st.settings.ledgerOwner || '' }) };
+  return rvCache.a;
+}
+function viewReview(main) {
+  const st = S.store;
+  if (!st.bsLedger.length) {
+    main.innerHTML = `<header class="page-head"><h1>분류 점검</h1></header>
+    <section class="card"><h2>뱅크샐러드 가계부 내역이 없습니다</h2>
+    <p class="muted">뱅샐 내보내기 파일(ZIP)을 <b>설정 → 데이터 넣기</b>에 다시 넣으면 '가계부 내역' 시트를 읽어, 뱅샐 앱에서 고쳐야 할 분류를 우선순위대로 알려 드립니다. (v0.5.1 이전에 넣은 파일은 가계부 내역을 저장하지 않았습니다.)</p>
+    <button class="primary" id="go-data">데이터 넣기로 가기</button></section>`;
+    $('#go-data').onclick = () => { S.view = 'data'; renderApp(); };
+    return;
+  }
+  const A = ledgerAnalysis();
+  const f = S.ui.rvFilter || 'all', showDone = !!S.ui.rvDone;
+  const isDone = (it) => !!st.bsReview[it.id];
+  const reappeared = (it) => isDone(it) && st.bsLedgerAt && st.bsReview[it.id].at < st.bsLedgerAt;
+  const open = A.items.filter((i) => !isDone(i));
+  const list = A.items.filter((i) => (f === 'all' || RV_GROUP[i.kind] === f) && (showDone || !isDone(i) || reappeared(i)));
+  const cnt = (g) => open.filter((i) => g === 'all' || RV_GROUP[i.kind] === g).length;
+  const lv = { high: '필수', warn: '권장', info: '참고' };
+  const sgn = (a) => `${a > 0 ? '+' : ''}${nf.format(Math.round(a))}`;
+  // 편한가계부 대비 월별
+  const lm = ledgerMonthly(st.bsLedger);
+  const mm = new Map(monthlyCashflow(st.transactions, st.flags).map((r) => [r.month, r]));
+  const both = lm.filter((r) => mm.has(r.month)).slice(-12);
+  const cats = A.categories;
+  main.innerHTML = `
+  <header class="page-head"><h1>분류 점검</h1><span class="muted small">뱅샐 가계부 ${A.stats.from} ~ ${A.stats.to} · ${nf.format(A.stats.rows)}건</span></header>
+  <p class="muted">뱅샐 앱에서 고치면 좋은 분류를 영향이 큰 순서로 보여줍니다. 폰에서 고친 뒤 '조정함'을 체크하고, 다음에 내보낸 파일이 들어오면 다시 점검합니다.</p>
+  <section class="kpis">
+    <div class="kpi hero"><div class="k-label">분류 완성도</div><div class="k-val">${A.stats.score.toFixed(0)}점</div><span class="delta">수입·지출 금액 중 제대로 분류된 비중</span></div>
+    <div class="kpi"><div class="k-label">남은 조치</div><div class="k-val ${open.filter((i) => i.level === 'high').length ? 'warn' : ''}">${open.length}건</div><span class="delta">필수 ${open.filter((i) => i.level === 'high').length} · 권장 ${open.filter((i) => i.level === 'warn').length} · 참고 ${open.filter((i) => i.level === 'info').length}</span></div>
+    <div class="kpi"><div class="k-label">내 계좌 간 이동 자동 판정</div><div class="k-val">${A.stats.pairedPct.toFixed(0)}%</div><span class="delta">이체 ${nf.format(A.stats.transfers)}건 중 ${nf.format(A.stats.paired)}건 · 손댈 필요 없음</span></div>
+    <div class="kpi"><div class="k-label">미분류 지출</div><div class="k-val ${A.stats.uncatCount ? 'warn' : ''}">${man(A.stats.uncatExpense)}원</div><span class="delta">${A.stats.uncatCount}건</span></div>
+  </section>
+  <div class="row between mb">
+    <div class="seg wrap">${RV_FILTER.map(([k, l]) => `<button data-f="${k}" class="${f === k ? 'on' : ''}">${l} <span class="muted">${cnt(k)}</span></button>`).join('')}</div>
+    <label class="check inline"><input type="checkbox" id="rv-done" ${showDone ? 'checked' : ''}> 조정한 항목도 보기</label>
+  </div>
+  <section class="rv-list">${list.slice(0, S.ui.rvLimit || 20).map((it) => `
+    <article class="rv-item ${it.level} ${isDone(it) ? 'done' : ''}">
+      <div class="rv-top"><span class="rv-lv ${it.level}">${lv[it.level]}</span><span class="pill">${RV_KIND[it.kind]}</span>${reappeared(it) ? '<span class="pill neg">최신 파일에도 그대로</span>' : ''}
+        ${Sync.viewOnly() ? '' : `<label class="check inline rv-check"><input type="checkbox" data-id="${it.id}" ${isDone(it) ? 'checked' : ''}> 뱅샐에서 조정함</label>`}</div>
+      <h3>${esc(it.title)}</h3>
+      <div class="rv-meta">${it.count}건 · ${won(it.total)} · 최근 ${it.last} · 지금: ${esc(it.current)}</div>
+      <div class="rv-sug">추천 <span class="chip">${esc(it.suggest)}</span></div>
+      <p class="rv-act">${it.action}</p>
+      ${it.examples?.length ? `<details><summary>최근 내역 ${it.examples.length}건</summary><table class="tbl"><tbody>${it.examples.map((x) => `<tr><td class="nowrap">${x.d}</td><td>${esc(x.n)}</td><td class="r nowrap ${x.a < 0 ? 'neg' : 'pos'}">${sgn(x.a)}</td><td class="muted small">${esc(x.p)}</td><td class="muted small nowrap">${esc(x.c)}</td></tr>`).join('')}</tbody></table></details>` : ''}
+    </article>`).join('') || '<section class="card"><p class="muted">이 조건에 맞는 항목이 없습니다.</p></section>'}${list.length > (S.ui.rvLimit || 20) ? `<button class="link" id="rv-more">더 보기 (${list.length - (S.ui.rvLimit || 20)}건 남음)</button>` : ''}</section>
+  <div class="grid2 mt">
+    <section class="card"><h2>지출 분류 구조 <span class="muted small">미분류 제외</span></h2>
+      ${hbars(cats.slice(0, 12).map((c) => ({ name: c.name, amount: c.total })))}
+      ${A.structure.length ? `<ul class="issues mt">${A.structure.map((x) => `<li class="iss ${x.level}"><span class="iss-lv">${x.level === 'warn' ? '권장' : '참고'}</span><div class="small">${esc(x.text)}</div></li>`).join('')}</ul>` : ''}
+    </section>
+    <section class="card"><h2>편한가계부와 월별 비교 <span class="muted small">뱅샐은 '이체' 제외 그대로</span></h2>
+      ${both.length ? `<div class="scroll"><table class="tbl num"><thead><tr><th>월</th><th>수입 편한</th><th>수입 뱅샐</th><th>지출 편한</th><th>지출 뱅샐</th></tr></thead>
+      <tbody>${[...both].reverse().map((r) => { const m = mm.get(r.month); return `<tr><td>${r.month.replace('-', '.')}</td><td>${man(m.income)}</td><td class="${r.income < m.income * 0.8 ? 'warn' : ''}">${man(r.income)}</td><td>${man(m.expense)}</td><td class="${r.expense < m.expense * 0.8 ? 'warn' : ''}">${man(r.expense)}</td></tr>`; }).join('')}</tbody></table></div>
+      <p class="muted small">뱅샐 숫자가 편한가계부보다 많이 작으면(노란색) 이체로 잡힌 수입·지출이 남아 있다는 뜻입니다. 위 목록을 고칠수록 두 숫자가 가까워지고, 충분히 가까워지면 뱅샐만으로 전환할 수 있습니다.</p>` : '<p class="muted">겹치는 달의 편한가계부 데이터가 없어 비교할 수 없습니다.</p>'}
+      <form id="owner-form" class="inline-form mt"><label>이체 내용에 나오는 본인 이름<input name="owner" value="${esc(st.settings.ledgerOwner || A.ownerGuess)}" placeholder="자동 추정"></label><button>적용</button></form>
+      <p class="muted small">본인 이름이 들어간 이체 중 짝이 없는 것은 '뱅샐에 연결 안 된 내 계좌'로 판단합니다.</p>
+    </section>
+  </div>`;
+  main.querySelector('.seg').onclick = (e) => { const b = e.target.closest('[data-f]'); if (b) { S.ui.rvFilter = b.dataset.f; S.ui.rvLimit = 20; renderApp(); } };
+  if ($('#rv-more')) $('#rv-more').onclick = () => { S.ui.rvLimit = (S.ui.rvLimit || 20) + 30; renderApp(); };
+  $('#rv-done').onchange = (e) => { S.ui.rvDone = e.target.checked; renderApp(); };
+  main.querySelector('.rv-list').onchange = async (e) => {
+    const id = e.target.dataset.id;
+    if (!id) return;
+    if (e.target.checked) st.bsReview[id] = { at: new Date().toISOString() }; else delete st.bsReview[id];
+    await persist(); renderApp();
+  };
+  $('#owner-form').onsubmit = async (e) => { e.preventDefault(); st.settings.ledgerOwner = e.target.owner.value.trim(); await persist(); renderApp(); };
+}

@@ -40,7 +40,14 @@ put(17, ['5.투자현황']); put(18, ['설명']); put(19, ['투자상품종류',
 put(20, ['주식', '가상증권', '삼성전자', None, 1000000, 700000, -30]); put(21, ['총계'])
 put(23, ['6.대출현황']); put(24, ['설명']); put(25, ['대출종류', '금융사', '상품명', None, '대출원금', '대출잔액', '대출금리', '대출신규일', '대출만기일'])
 put(26, ['은행 대출', '가상은행', '전세대출', None, 100000000, 100000000, 4.5, datetime(2025, 4, 1), datetime(2027, 4, 1)]); put(27, ['총계'])
-wb.create_sheet('가계부 내역')
+lw = wb.create_sheet('가계부 내역')
+lw.append(['날짜', '시간', '타입', '대분류', '소분류', '내용', '금액', '화폐', '결제수단', '메모'])
+for mo in (9, 10, 11):
+    lw.append([datetime(2025, mo, 20), None, '이체', '저축', '미분류', '가상회사', 3000000, 'KRW', '급여통장', None])  # 급여인데 이체
+    lw.append([datetime(2025, mo, 21), None, '이체', '미분류', '미분류', '홍길동', -500000, 'KRW', '급여통장', None])  # 내 계좌 간 이동
+    lw.append([datetime(2025, mo, 21), None, '이체', '미분류', '미분류', '홍길동', 500000, 'KRW', '생활비통장', None])
+    lw.append([datetime(2025, mo, 25), None, '이체', '미분류', '미분류', '보험료 KB손해', -38000, 'KRW', '생활비통장', None])
+    lw.append([datetime(2025, mo, 26), None, '지출', '미분류', '미분류', '스타벅스 강남', -5000, 'KRW', '체크카드', None])
 x = os.path.join(d, '2025-01-01~2025-12-31.xlsx'); wb.save(x)
 z = os.path.join(d, 'bs.zip')
 subprocess.run(['zip', '-j', '-q', '-P', '4321', z, x], check=True)
@@ -66,6 +73,14 @@ const p = parseBanksalad(r.rows);
 ok(p.holdings.length === 1 && p.loans.length === 1 && p.loans[0].maturity === '2027-04-01', '종목·대출 읽기');
 ok(p.accounts.find((a) => a.name === '마이너스').dup, '마이너스통장 중복 표시');
 ok(p.accounts.find((a) => a.name === '종합').kind === '예수금', '예수금 구분');
+const lr = await (async () => {{ const {{ unzip, readXlsxRows, parseBanksaladLedger, analyzeLedger }} = await import('{os.getcwd()}/src/core.js'); return {{ parseBanksaladLedger, analyzeLedger }}; }})();
+const led = lr.parseBanksaladLedger(r.ledgerRows);
+ok(led.rows.length === 15 && led.rows[0].m === '2025-09', '뱅샐 가계부 내역 15건 읽기');
+const A = lr.analyzeLedger(led.rows, {{ owner: '홍길동' }});
+ok(A.stats.paired === 6, '내 계좌 간 이동 6건 짝짓기 ' + A.stats.paired);
+ok(A.items.some((i) => i.kind === 'income' && i.suggest.includes('급여')), '이체로 잡힌 급여 → 수입·급여 추천');
+ok(A.items.some((i) => i.kind === 'expense' && i.title.includes('보험')), '이체로 잡힌 보험료 → 지출 추천');
+ok(A.items.some((i) => i.kind === 'uncat' && i.suggest.includes('카페')), '미분류 지출 가맹점 추천(카페)');
 const s = snapshotSummary({{ ...p, month: '2026-11', exportedAt: r.exportedAt }}, {{ accounts: {{ '부동산|아파트': {{ share: 50 }} }}, manual: [{{ side: 'debt', name: '보증금', amount: 200000000, share: 50 }}] }});
 ok(s.net === 1000000 + 730000 + 500000000 - 105000000 - 100000000, '순자산(지분 50%·수동 부채 반영) ' + s.net);
 '''

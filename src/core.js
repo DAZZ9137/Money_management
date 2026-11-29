@@ -486,13 +486,15 @@ export async function readBanksalad(buffer, password = null, fallbackDate = null
   const zip = await unzip(buffer);
   if (zip.has('xl/workbook.xml')) {
     const r = await readXlsxRows(buffer, '뱅샐현황');
-    return { rows: r.rows, sheetNames: r.sheetNames, exportedAt: fallbackDate, inner: '' };
+    const l = r.sheetNames.includes('가계부 내역') ? (await readXlsxRows(buffer, '가계부 내역')).rows : [];
+    return { rows: r.rows, ledgerRows: l, sheetNames: r.sheetNames, exportedAt: fallbackDate, inner: '' };
   }
   const name = zip.names().find((n) => /\.xlsx$/i.test(n));
   if (!name) throw new Error('ZIP 안에 엑셀 파일이 없습니다.');
   const inner = await unzip(buffer, password).then((z) => z.bytes(name));
   const r = await readXlsxRows(inner, '뱅샐현황');
-  return { rows: r.rows, sheetNames: r.sheetNames, exportedAt: zip.info(name).modified, inner: name };
+  const l = r.sheetNames.includes('가계부 내역') ? (await readXlsxRows(inner, '가계부 내역')).rows : [];
+  return { rows: r.rows, ledgerRows: l, sheetNames: r.sheetNames, exportedAt: zip.info(name).modified, inner: name };
 }
 export async function zipNeedsPassword(buffer) {
   const zip = await unzip(buffer);
@@ -626,4 +628,206 @@ export function projectNetWorth({ net, investValue, monthlySave, annualReturn, y
     if (m % 12 === 0) out.push({ year: m / 12, net: rest + inv });
   }
   return out;
+}
+
+// ───────── 뱅크샐러드 가계부 내역 (분류 점검용) ─────────
+/** 가계부 내역 시트 → 압축 행 {id,d,m,t,c,s,n,a,p}. a는 부호 있는 금액(입금 +, 출금 −) */
+export function parseBanksaladLedger(rows) {
+  const hi = rows.findIndex((r) => r && clean(r[0]) === '날짜' && r.some((v) => clean(v) === '타입'));
+  if (hi < 0) return { ok: false, error: '가계부 내역 시트를 찾지 못했습니다.', rows: [] };
+  const h = rows[hi].map(clean), col = (n) => h.indexOf(n);
+  const C = { d: col('날짜'), tm: col('시간'), t: col('타입'), c: col('대분류'), s: col('소분류'), n: col('내용'), a: col('금액'), p: col('결제수단') };
+  const out = [], seen = new Map();
+  for (const r of rows.slice(hi + 1)) {
+    if (!r) continue;
+    const dv = r[C.d], tv = r[C.tm];
+    let d = typeof dv === 'number' ? excelSerialToIso(Math.floor(dv) + (typeof tv === 'number' ? tv % 1 : 0)) : parseDateValue(`${clean(dv)} ${clean(tv)}`);
+    if (!d) continue;
+    d = d.slice(0, 16);
+    const a = amountOf(r[C.a]);
+    const t = clean(r[C.t]);
+    if (!t || !a) continue;
+    const row = { d, m: d.slice(0, 7), t, c: clean(r[C.c]) || '미분류', s: clean(r[C.s]) || '미분류', n: clean(r[C.n]), a, p: clean(r[C.p]) };
+    const key = [row.d, row.t, row.n, row.a, row.p].join('␟');
+    const k = (seen.get(key) || 0) + 1; seen.set(key, k);
+    row.id = hashId(`${key}␟${k}`);
+    out.push(row);
+  }
+  out.sort((a, b) => a.d.localeCompare(b.d));
+  return { ok: out.length > 0, rows: out };
+}
+/** 내보내기 기간(파일 이름의 날짜~날짜, 없으면 행의 처음~끝) 안의 기존 행은 새 파일 것으로 바꾼다 */
+export function mergeLedger(existing, incoming, range) {
+  if (!incoming.length) return existing;
+  const from = range?.from || incoming.reduce((m, r) => (r.d < m ? r.d : m), incoming[0].d).slice(0, 10);
+  const to = range?.to || incoming.reduce((m, r) => (r.d > m ? r.d : m), incoming[0].d).slice(0, 10);
+  const kept = existing.filter((r) => r.d.slice(0, 10) < from || r.d.slice(0, 10) > to);
+  return [...kept, ...incoming].sort((a, b) => a.d.localeCompare(b.d));
+}
+export function ledgerRange(name) {
+  const m = /(\d{4}-\d{2}-\d{2})\s*~\s*(\d{4}-\d{2}-\d{2})/.exec(name || '');
+  return m ? { from: m[1], to: m[2] } : null;
+}
+
+const normParty = (s) => String(s || '').replace(/\(주\)|㈜|주식회사|_주$/g, '').replace(/[0-9_\-.()\s*]+/g, '').trim().slice(0, 16) || '(내용 없음)';
+const dayNum = (d) => Math.floor(Date.parse(d.slice(0, 10)) / 864e5);
+const RX = {
+  salary: /급여|상여|월급|성과급|봉급|연말정산|공제회|개발원|연구원|재단/,
+  interest: /이자|결산|배당/,
+  refund: /환급|환불|캐시백|취소/,
+  card: /카드|card|현대M|비씨|BC|신한카드|국민카드|삼성카드|롯데카드|하나카드|우리카드|농협카드|NH카드/i,
+  invest: /증권|키움|미래에셋|대신|한투|한국투자|NH투자|KB증권|삼성증권|토스증권|카카오페이증권|업비트|빗썸|코인원|두나무|ISA|CMA/i,
+  loan: /대출|이자|원리금|상환|캐피탈|저축은행/,
+  insurance: /보험|손보|손해|KB손|화재|생명|라이프|해상/,
+  housing: /월세|관리비|임대|전세|보증금|부동산/,
+  telecom: /KT|SKT|SK텔|LG유플|U\+|통신|알뜰폰/i,
+  tax: /세입|지방세|국세|세금|지자체|구청|시청|상하수도/,
+};
+const MERCHANT_HINTS = [
+  [/스타벅스|커피|카페|이디야|메가|빽다방|컴포즈|투썸|베이커리|제과|빵|붕어|아이스크림|배스킨/, '카페/간식'],
+  [/쿠팡|G마켓|지마켓|옥션|11번가|십일번가|토스쇼핑|네이버페이|스마트스토어|SSG|이마트몰|컬리|무신사|에이블리|지그재그/, '잡화'],
+  [/이마트|홈플러스|롯데마트|코스트코|하나로|마트|GS25|CU|씨유|세븐일레븐|이마트24|편의점|다이소/, '생활'],
+  [/주유|오일|에너지|S-OIL|GS칼텍스|SK에너지|현대오일|세차|주차|하이패스|도로공사/, '자동차'],
+  [/택시|카카오T|버스|지하철|코레일|SRT|티머니|교통|캐시비/, '교통'],
+  [/병원|의원|치과|한의원|약국|약품|메디|클리닉/, '의료/건강'],
+  [/Apple|애플|구글|Google|넷플릭스|유튜브|멜론|스포티|웨이브|티빙|디즈니|왓챠|CGV|메가박스|롯데시네마/, '문화/여가'],
+  [/학원|교육|강의|클래스|도서|교보|영풍|알라딘|예스24/, '교육'],
+  [/호텔|모텔|숙박|야놀자|여기어때|에어비앤비|항공|대한항공|아시아나|제주항공|진에어|티웨이/, '여행/숙박'],
+  [/식당|김밥|분식|치킨|피자|버거|맥도날드|롯데리아|배달의민족|배민|요기요|쿠팡이츠|국밥|고기|횟집|족발/, '식사'],
+  [/보험|손보|화재|생명|라이프|해상/, '주거/통신'],
+  [/세입|지방세|지자체|서울시|구청|상하수도|세금/, '주거/통신'],
+  [/PAYCO|페이코|KCP|이니시스|나이스페이|토스페이|결제/, '잡화'],
+];
+const RULE_TEXT = {
+  income: (cat) => `뱅샐 앱 → 가계부에서 이 내역을 누르고 <b>유형을 '수입'</b>, 분류를 <b>'${cat}'</b>로 바꾸세요. 같은 내용의 내역을 함께 바꾸는 선택지가 나오면 함께 바꾸기를 고르세요.`,
+  expense: (cat) => `뱅샐 앱 → 가계부에서 이 내역을 누르고 <b>유형을 '지출'</b>, 분류를 <b>'${cat}'</b>로 바꾸세요. 매달 반복되는 내역이면 같은 내용 함께 바꾸기를 고르세요.`,
+  category: (cat) => `뱅샐 앱 → 가계부 → 이 내역의 분류를 <b>'${cat}'</b>로 바꾸세요.`,
+  transfer: (cat) => `유형은 <b>'이체'</b> 그대로 두고 분류만 <b>'${cat}'</b>로 정리하면 수입·지출 통계에서 빠져 정확해집니다.`,
+};
+
+/**
+ * 뱅샐 가계부 분류 점검. 반환: { stats, items[], categories[], ownerGuess }
+ * items: { id, kind, level, title, count, total, last, current, suggest, action, examples[] }
+ */
+export function analyzeLedger(rows, { owner = '' } = {}) {
+  const items = [];
+  const push = (it) => items.push({ ...it, id: hashId(`${it.kind}␟${it.key}`) });
+  const trf = rows.filter((r) => r.t === '이체');
+  // 1) 내 계좌 간 이동: 같은 금액이 반대 방향으로 ±1일 안에 다른 계좌에서 오간 쌍
+  const paired = new Set(), byAmt = new Map();
+  for (const r of trf) { const k = Math.abs(r.a); if (!byAmt.has(k)) byAmt.set(k, []); byAmt.get(k).push(r); }
+  for (const r of trf) {
+    if (paired.has(r.id) || r.a >= 0) continue;
+    const c = (byAmt.get(-r.a) || []).find((u) => !paired.has(u.id) && u.a > 0 && u.p !== r.p && Math.abs(dayNum(u.d) - dayNum(r.d)) <= 1);
+    if (c) { paired.add(r.id); paired.add(c.id); }
+  }
+  // 본인 이름 추정: 짝지은 이체 내용에 가장 자주 나오는 한글 2~4자
+  let ownerGuess = owner;
+  if (!ownerGuess) {
+    const f = new Map();
+    for (const r of trf) if (paired.has(r.id)) for (const w of r.n.match(/[가-힣]{2,4}/g) || []) if (!/은행|카드|증권|저축|이체|입금|출금|송금|가져오기|보내기|생활|통장|자동/.test(w)) f.set(w, (f.get(w) || 0) + 1);
+    ownerGuess = [...f.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+  }
+  const isOwn = (n) => ownerGuess && n.includes(ownerGuess);
+  const ex = (list) => list.slice(-5).reverse().map((r) => ({ d: r.d.slice(0, 10), n: r.n, a: r.a, p: r.p, c: `${r.t}/${r.c}` }));
+  const sum = (list) => list.reduce((s, r) => s + Math.abs(r.a), 0);
+
+  // 2) 짝이 없는 이체: 거래처·방향별로 묶어 판단
+  const groups = new Map();
+  for (const r of trf) {
+    if (paired.has(r.id)) continue;
+    const k = `${r.a > 0 ? 'in' : 'out'}␟${normParty(r.n)}`;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  }
+  for (const [k, list] of groups) {
+    const dir = k.startsWith('in') ? 'in' : 'out';
+    const party = list[0].n;
+    const text = list.map((r) => r.n + ' ' + r.c).join(' ');
+    const months = new Set(list.map((r) => r.m)).size;
+    const total = sum(list);
+    const cur = [...new Set(list.map((r) => `이체/${r.c}`))].join(', ');
+    const base = { key: k, count: list.length, total, last: list.at(-1).d.slice(0, 10), current: cur, examples: ex(list), months, party };
+    if (dir === 'in') {
+      if (RX.salary.test(text) && !RX.refund.test(text)) push({ ...base, kind: 'income', level: 'high', title: `'${party}' 입금 ${list.length}건이 이체로 분류됨 — 급여로 보임`, suggest: '수입 · 급여', action: RULE_TEXT.income('급여') });
+      else if (RX.interest.test(text) && total < 5e6) push({ ...base, kind: 'income', level: 'warn', title: `'${party}' 입금이 이체로 분류됨 — 이자·배당으로 보임`, suggest: '수입 · 금융수입', action: RULE_TEXT.income('금융수입') });
+      else if (isOwn(party) || RX.invest.test(text) || RX.card.test(text)) {
+        if (total >= 1e6 && isOwn(party)) push({ ...base, kind: 'unlinked', level: 'info', title: `본인 이름 입금 '${party}' ${list.length}건 — 짝이 되는 출금 계좌가 뱅샐에 없음`, suggest: '뱅샐에 계좌 연결', action: '보낸 쪽 계좌(다른 은행·증권사)가 뱅샐에 연결되어 있지 않아 내 계좌 간 이동인지 판별되지 않습니다. 뱅샐 앱 → 자산 → 계좌 추가로 해당 금융사를 연결하세요.' });
+      } else if (months >= 3 && total / list.length >= 1e6 && list.every((r) => Math.abs(r.a - total / list.length) <= (total / list.length) * 0.3)) {
+        push({ ...base, kind: 'income', level: 'high', title: `매달 들어오는 '${party}' 입금 ${list.length}건(${months}개월)이 이체로 분류됨 — 급여 등 정기 소득으로 보임`, suggest: '수입 · 급여(또는 부수입)', action: RULE_TEXT.income('급여') + ' 소득이 아니라 가족 생활비처럼 정기적으로 받는 돈이면 이체 그대로 두세요.' });
+      } else if ((months >= 3 && total >= 1e5) || total >= 1e7) push({ ...base, kind: 'check-in', level: total >= 1e7 ? 'warn' : 'info', title: `'${party}' 입금 ${list.length}건 (${months}개월) — 소득인지 확인`, suggest: '수입 또는 이체 유지', action: `정기적인 소득(용돈·부수입·임대료 등)이면 ${RULE_TEXT.income('부수입')} 가족 간 생활비·보증금·대출금처럼 소득이 아니면 이체 그대로 두세요.` });
+    } else {
+      if (RX.card.test(text)) { if (!list.every((r) => r.c === '카드대금')) push({ ...base, kind: 'tidy', level: 'info', title: `카드대금 출금 '${party}' ${list.length}건 분류 정리`, suggest: '이체 · 카드대금', action: `${RULE_TEXT.transfer('카드대금')} 카드 사용액은 이미 지출로 잡히므로 지출로 바꾸면 이중 계산됩니다.` }); }
+      else if (RX.invest.test(text) || (isOwn(party) && /증권|투자|코인|업비트|빗썸/.test(text))) push({ ...base, kind: 'invest', level: 'info', title: `투자 계좌로 보낸 돈 '${party}' ${list.length}건`, suggest: '이체 · 투자', action: `${RULE_TEXT.transfer('투자')} 받는 증권사 계좌를 뱅샐에 연결하면 자동으로 내 계좌 간 이동이 됩니다.` });
+      else if (isOwn(party)) { if (total >= 1e6) push({ ...base, kind: 'unlinked', level: 'info', title: `본인 이름 출금 '${party}' ${list.length}건 — 받는 계좌가 뱅샐에 없음`, suggest: '뱅샐에 계좌 연결', action: '받는 쪽 계좌가 뱅샐에 연결되어 있지 않습니다. 뱅샐 앱 → 자산 → 계좌 추가로 연결하면 내 계좌 간 이동으로 정리됩니다.' }); }
+      else if (RX.loan.test(text)) push({ ...base, kind: 'expense', level: 'high', title: `대출 관련 출금 '${party}' ${list.length}건이 이체로 분류됨`, suggest: '지출 · 주거/통신(대출이자)', action: `이자 부분은 ${RULE_TEXT.expense('주거/통신')} 원금 상환은 이체 그대로 두는 것이 맞습니다.` });
+      else if (RX.insurance.test(text)) push({ ...base, kind: 'expense', level: 'high', title: `보험료 출금 '${party}' ${list.length}건이 이체로 분류됨`, suggest: '지출 · 주거/통신(보험)', action: RULE_TEXT.expense('주거/통신') });
+      else if (RX.housing.test(text) || RX.telecom.test(text) || RX.tax.test(text)) push({ ...base, kind: 'expense', level: 'high', title: `'${party}' 출금 ${list.length}건이 이체로 분류됨 — 주거·통신·세금 비용으로 보임`, suggest: '지출 · 주거/통신', action: RULE_TEXT.expense('주거/통신') });
+      else if (months >= 3) {
+        const amts = list.map((r) => Math.abs(r.a)), avg = total / list.length;
+        const steady = amts.every((v) => Math.abs(v - avg) <= avg * 0.1);
+        push({ ...base, kind: 'expense', level: steady ? 'warn' : 'info', title: `'${party}'에게 ${months}개월간 ${list.length}건 출금${steady ? ` (매번 약 ${Math.round(avg).toLocaleString('ko-KR')}원)` : ''} — 정기 지출인지 확인`, suggest: steady ? '지출 · 해당 분류' : '확인 필요', action: `월세·관리비·학원비·회비처럼 실제 지출이면 ${RULE_TEXT.expense('주거/통신 또는 교육 등')} 가족 생활비 이체라면 '우리' 기준을 정해 이체로 둘지 정하세요.` });
+      } else if (total >= 5e6) push({ ...base, kind: 'check-out', level: 'warn', title: `큰 금액 출금 '${party}' ${man0(total)} — 성격 확인`, suggest: '확인 필요', action: '보증금·대출 상환·투자·가족 이체처럼 지출이 아니면 이체로 두고, 실제 구매·비용이면 지출로 바꾸세요.' });
+    }
+  }
+
+  // 3) 미분류 지출: 가맹점별 추천 분류(같은 가맹점의 다른 분류 → 키워드)
+  const exp = rows.filter((r) => r.t === '지출');
+  const dominant = new Map();
+  for (const r of exp) if (r.c !== '미분류') { const k = normParty(r.n); const m = dominant.get(k) || new Map(); m.set(r.c, (m.get(r.c) || 0) + 1); dominant.set(k, m); }
+  const pick = (n) => { const m = dominant.get(normParty(n)); if (m) return [...m.entries()].sort((a, b) => b[1] - a[1])[0][0]; const h = MERCHANT_HINTS.find(([rx]) => rx.test(n)); return h ? h[1] : null; };
+  const unc = new Map();
+  for (const r of exp) if (r.c === '미분류') { const k = normParty(r.n); if (!unc.has(k)) unc.set(k, []); unc.get(k).push(r); }
+  for (const [k, list] of unc) {
+    const sg = pick(list[0].n);
+    push({ key: k, kind: 'uncat', level: sum(list) >= 3e5 ? 'warn' : 'info', title: `미분류 지출 '${list[0].n}' ${list.length}건`, count: list.length, total: sum(list), last: list.at(-1).d.slice(0, 10), current: '지출/미분류', suggest: sg ? `지출 · ${sg}` : '분류 지정', action: sg ? RULE_TEXT.category(sg) : '어떤 지출인지 확인해 가장 가까운 분류를 지정하세요.', examples: ex(list) });
+  }
+  // 4) 같은 가맹점이 여러 분류로 나뉨
+  for (const [k, m] of dominant) {
+    if (m.size < 2) continue;
+    const list = exp.filter((r) => r.c !== '미분류' && normParty(r.n) === k);
+    const [top, n] = [...m.entries()].sort((a, b) => b[1] - a[1])[0];
+    if (list.length < 3) continue;
+    push({ key: k, kind: 'inconsistent', level: 'info', title: `'${list[0].n}'이(가) ${m.size}개 분류로 나뉨`, count: list.length, total: sum(list), last: list.at(-1).d.slice(0, 10), current: [...m.entries()].map(([c, v]) => `${c} ${v}건`).join(', '), suggest: `지출 · ${top}`, action: `대부분(${n}건)이 '${top}'입니다. 나머지도 '${top}'로 맞추면 분류별 추이가 정확해집니다. 의도적으로 나눈 것이면 그대로 두세요.`, examples: ex(list) });
+  }
+  // 5) 앱테크·리워드 소액 수입
+  const tiny = rows.filter((r) => r.t === '수입' && r.a > 0 && r.a < 100);
+  if (tiny.length >= 30) push({ key: 'tiny', kind: 'tidy', level: 'info', title: `100원 미만 리워드 수입 ${tiny.length}건 (합 ${Math.round(sum(tiny)).toLocaleString('ko-KR')}원)`, count: tiny.length, total: sum(tiny), last: tiny.at(-1).d.slice(0, 10), current: [...new Set(tiny.map((r) => `수입/${r.c}`))].slice(0, 3).join(', '), suggest: '수입 · 앱테크 (또는 숨김)', action: '금액 영향은 작지만 내역이 많아 정리할 때 방해가 됩니다. 분류를 앱테크로 통일하거나, 뱅샐 앱에서 해당 통장 리워드를 가계부에서 숨기세요.', examples: ex(tiny) });
+
+  // 6) 카테고리 구조
+  const spend = exp.filter((r) => r.c !== '미분류');
+  const tot = sum(spend) || 1;
+  const cats = [...groupBy(spend, (r) => r.c)].map(([name, list]) => ({ name, count: list.length, total: sum(list), share: (sum(list) / tot) * 100, subUsed: list.filter((r) => r.s !== '미분류').length / list.length })).sort((a, b) => b.total - a.total);
+  const structure = [];
+  for (const c of cats) {
+    if (c.share >= 25) structure.push({ level: 'warn', text: `'${c.name}'이 지출의 ${c.share.toFixed(0)}%를 차지합니다. 너무 넓은 분류라 원인 파악이 어렵습니다. 소분류(예: 생필품·외식·배달)를 나눠 쓰는 것을 권합니다.` });
+    if (c.count <= 3 && c.share < 2) structure.push({ level: 'info', text: `'${c.name}'은 1년에 ${c.count}건뿐입니다. 비슷한 분류에 합쳐도 됩니다.` });
+  }
+  const subRate = spend.length ? spend.filter((r) => r.s !== '미분류').length / spend.length : 0;
+  if (subRate < 0.1 && cats.length) structure.push({ level: 'info', text: `소분류를 거의 쓰지 않습니다(${(subRate * 100).toFixed(0)}%). 상위 3개 분류(${cats.slice(0, 3).map((c) => c.name).join(', ')})만이라도 소분류를 쓰면 소비 분석이 훨씬 구체적이 됩니다.` });
+
+  const inc = rows.filter((r) => r.t === '수입'), unpairedOut = trf.filter((r) => !paired.has(r.id) && r.a < 0);
+  const flagged = items.filter((i) => ['income', 'expense', 'uncat'].includes(i.kind)).reduce((s, i) => s + i.total, 0);
+  const base = sum(exp) + sum(inc) + flagged;
+  const stats = {
+    rows: rows.length, from: rows[0]?.d.slice(0, 10), to: rows.at(-1)?.d.slice(0, 10),
+    transfers: trf.length, paired: paired.size, pairedPct: trf.length ? (paired.size / trf.length) * 100 : 0,
+    uncatExpense: sum(exp.filter((r) => r.c === '미분류')), uncatCount: exp.filter((r) => r.c === '미분류').length,
+    unpairedOut: sum(unpairedOut), score: base ? Math.max(0, 100 - (flagged / base) * 100) : 100,
+  };
+  const order = { high: 0, warn: 1, info: 2 };
+  items.sort((a, b) => order[a.level] - order[b.level] || b.total - a.total);
+  return { stats, items, categories: cats, structure, ownerGuess, paired };
+}
+function groupBy(list, key) { const m = new Map(); for (const x of list) { const k = key(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); } return m; }
+const man0 = (v) => `${Math.round(v / 1e4).toLocaleString('ko-KR')}만원`;
+/** 뱅샐 가계부 그대로의 월별 수입·지출 (이체 제외) */
+export function ledgerMonthly(rows) {
+  const g = new Map();
+  for (const r of rows) {
+    if (!g.has(r.m)) g.set(r.m, { month: r.m, income: 0, expense: 0 });
+    const o = g.get(r.m);
+    if (r.t === '수입') o.income += r.a; else if (r.t === '지출') o.expense += -r.a;
+  }
+  return [...g.values()].sort((a, b) => a.month.localeCompare(b.month));
 }

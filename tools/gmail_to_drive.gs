@@ -12,8 +12,8 @@
  * 첨부는 뱅크샐러드가 만든 암호 ZIP 그대로 저장한다(열지 않음). 비밀번호는 셀프자산관리 앱에서만 쓴다.
  */
 const FOLDER_ID = '여기에_폴더_ID';
-// 메일 검색 조건: 보낸 사람 주소가 다르면 from: 조건을 실제 주소로 바꾸면 더 정확하다
-const QUERY = 'has:attachment filename:zip (뱅크샐러드 OR banksalad OR 뱅샐) newer_than:60d';
+// 뱅크샐러드 내보내기 메일: 보낸 사람 export-noreply@banksalad.com, 첨부 '이름_시작일~종료일.zip'
+const QUERY = 'from:export-noreply@banksalad.com has:attachment filename:zip newer_than:60d';
 const LABEL = '셀프자산관리-저장됨';
 
 function saveBanksaladExports() {
