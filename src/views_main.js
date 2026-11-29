@@ -279,7 +279,7 @@ function viewEstate(main) {
         ${ev.length ? '<div class="row mt-s"><button id="ev-fill">이력으로 부동산 카드 채우기</button><span class="muted small">매입가·매도가·받은 보증금·거주 보증금·공동명의 지분을 이력에서 가져옵니다.</span></div>' : ''}
         <form id="ev-form" class="inline-form mt">
         <label>날짜<input name="date" type="date" required></label>
-        <label>부동산<input name="prop" required list="prop-names" placeholder="예: 마곡 ○○"><datalist id="prop-names">${props.map((p) => `<option value="${esc(p.name)}">`).join('')}</datalist></label>
+        <label>부동산<input name="prop" required list="prop-names" placeholder="예: ○○아파트 84㎡"><datalist id="prop-names">${props.map((p) => `<option value="${esc(p.name)}">`).join('')}</datalist></label>
         <label>구분<select name="kind">${['분양 계약', '중도금', '잔금·입주', '매수', '매도', '전세 계약', '전세 갱신·증액', '월세 계약', '대출 실행', '대출 상환', '기타'].map((k) => `<option>${k}</option>`).join('')}</select></label>
         <label>금액(원)<input name="amount" inputmode="numeric"></label>
         <label>메모<input name="memo"></label><button>추가</button></form>`}
