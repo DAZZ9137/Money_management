@@ -1,0 +1,97 @@
+// 구글드라이브 연동 — 브라우저 전용(서버 없음). 권한은 drive.file: 이 앱이 만든 파일만 보고 쓴다.
+// 드라이브에는 PIN으로 암호화된 파일만 올라간다(구글도 내용을 읽을 수 없음).
+
+const GOOGLE_CLIENT_ID = ''; // 배포 시 OAuth 클라이언트 ID를 넣는다. 비어 있으면 설정 화면에서 입력받는다.
+const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const DRIVE_FOLDER = '셀프자산관리';
+const API = 'https://www.googleapis.com/drive/v3';
+const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
+
+const Drive = {
+  token: null, exp: 0, client: null,
+
+  clientId() {
+    try { return GOOGLE_CLIENT_ID || localStorage.getItem('sa-client-id') || ''; } catch { return GOOGLE_CLIENT_ID; }
+  },
+  setClientId(v) { try { localStorage.setItem('sa-client-id', v.trim()); } catch {} this.client = null; },
+
+  restoreToken() {
+    try {
+      const t = JSON.parse(sessionStorage.getItem('sa-drive-token') || 'null');
+      if (t && t.exp > Date.now() + 60000) { this.token = t.token; this.exp = t.exp; }
+    } catch {}
+  },
+  hasToken() { return !!this.token && this.exp > Date.now() + 60000; },
+  dropToken() { this.token = null; this.exp = 0; try { sessionStorage.removeItem('sa-drive-token'); } catch {} },
+
+  loadGis() {
+    if (window.google?.accounts?.oauth2) return Promise.resolve();
+    if (this._loading) return this._loading;
+    this._loading = new Promise((res, rej) => {
+      const s = document.createElement('script');
+      s.src = 'https://accounts.google.com/gsi/client';
+      s.async = true;
+      s.onload = () => res();
+      s.onerror = () => { this._loading = null; rej(new Error('구글 로그인 모듈을 불러오지 못했습니다. 인터넷 연결을 확인하세요.')); };
+      document.head.append(s);
+    });
+    return this._loading;
+  },
+
+  /** 반드시 버튼 클릭 처리 안에서 호출(팝업 차단 방지). */
+  requestToken({ consent = false } = {}) {
+    return new Promise((resolve, reject) => {
+      const id = this.clientId();
+      if (!id) return reject(new Error('구글 OAuth 클라이언트 ID가 설정되지 않았습니다.'));
+      if (!window.google?.accounts?.oauth2) return reject(new Error('구글 로그인 모듈을 준비 중입니다. 잠시 후 다시 눌러 주세요.'));
+      if (!this.client) {
+        this.client = google.accounts.oauth2.initTokenClient({ client_id: id, scope: DRIVE_SCOPE, callback: () => {} });
+      }
+      this.client.callback = (r) => {
+        if (r.error) return reject(new Error(r.error === 'access_denied' ? '구글 드라이브 접근을 허용하지 않았습니다.' : `구글 로그인 실패: ${r.error}`));
+        this.token = r.access_token;
+        this.exp = Date.now() + (Number(r.expires_in) || 3600) * 1000;
+        try { sessionStorage.setItem('sa-drive-token', JSON.stringify({ token: this.token, exp: this.exp })); } catch {}
+        resolve();
+      };
+      this.client.error_callback = (e) => reject(new Error(e?.type === 'popup_closed' ? '로그인 창이 닫혔습니다.' : '구글 로그인 창을 열지 못했습니다. 팝업 차단을 확인하세요.'));
+      this.client.requestAccessToken({ prompt: consent ? 'consent' : '' });
+    });
+  },
+
+  async api(url, opt = {}) {
+    if (!this.hasToken()) { const e = new Error('구글 로그인이 필요합니다.'); e.code = 'auth'; throw e; }
+    const r = await fetch(url, { ...opt, headers: { Authorization: `Bearer ${this.token}`, ...(opt.headers || {}) } });
+    if (r.status === 401) { this.dropToken(); const e = new Error('구글 로그인이 만료되었습니다.'); e.code = 'auth'; throw e; }
+    if (r.status === 404) { const e = new Error('드라이브에서 파일을 찾지 못했습니다.'); e.code = 'notfound'; throw e; }
+    if (!r.ok) throw new Error(`드라이브 오류 (${r.status})`);
+    return r;
+  },
+  q(s) { return encodeURIComponent(s); },
+
+  async ensureFolder() {
+    const q = `name='${DRIVE_FOLDER}' and mimeType='application/vnd.google-apps.folder' and trashed=false`;
+    const j = await (await this.api(`${API}/files?q=${this.q(q)}&fields=files(id)&spaces=drive`)).json();
+    if (j.files?.length) return j.files[0].id;
+    const r = await this.api(`${API}/files?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: DRIVE_FOLDER, mimeType: 'application/vnd.google-apps.folder' }) });
+    return (await r.json()).id;
+  },
+  async findFile(folderId, name) {
+    const q = `name='${name.replace(/'/g, "\\'")}' and '${folderId}' in parents and trashed=false`;
+    const j = await (await this.api(`${API}/files?q=${this.q(q)}&fields=files(id,modifiedTime)&spaces=drive`)).json();
+    return j.files?.[0] || null;
+  },
+  async meta(id) { return (await this.api(`${API}/files/${id}?fields=id,modifiedTime,trashed`)).json(); },
+  async download(id) { return (await this.api(`${API}/files/${id}?alt=media`)).json(); },
+  async create(folderId, name, obj) {
+    const boundary = 'sa' + Math.random().toString(36).slice(2);
+    const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name, parents: [folderId], mimeType: 'application/json' })}\r\n--${boundary}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(obj)}\r\n--${boundary}--`;
+    const r = await this.api(`${UPLOAD}/files?uploadType=multipart&fields=id,modifiedTime`, { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body });
+    return r.json();
+  },
+  async update(id, obj) {
+    const r = await this.api(`${UPLOAD}/files/${id}?uploadType=media&fields=id,modifiedTime`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) });
+    return r.json();
+  },
+};

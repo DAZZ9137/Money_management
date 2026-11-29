@@ -4,6 +4,7 @@ from playwright.sync_api import sync_playwright
 
 TX_DIR = sys.argv[1]
 OUT = sys.argv[2]
+PORT = sys.argv[3] if len(sys.argv) > 3 else '8765'
 files = sorted(glob.glob(os.path.join(TX_DIR, '*.xlsx')))
 errors = []
 
@@ -12,7 +13,7 @@ with sync_playwright() as p:
     pg = b.new_page(viewport={'width': 1360, 'height': 900})
     pg.on('pageerror', lambda e: errors.append(str(e)))
     pg.on('console', lambda m: m.type == 'error' and errors.append(m.text))
-    pg.goto('http://localhost:8765/index.html')
+    pg.goto(f'http://localhost:{PORT}/index.html')
     pg.fill('input[name=pin]', '2580'); pg.fill('input[name=pin2]', '2580')
     pg.click('button[type=submit]')
     pg.wait_for_selector('#drop')

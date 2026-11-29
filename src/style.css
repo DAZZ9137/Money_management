@@ -1,12 +1,12 @@
 :root {
   --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --ink2: #6b6a65; --line: #e6e4de; --grid: #ecebe6;
-  --c-income: #2f7d5b; --c-expense: #c8553d; --c-accent: #3b63c4; --c-trf: #8a8780;
+  --c-income: #2f7d5b; --brand: #1f4d3a; --c-expense: #c8553d; --c-accent: #3b63c4; --c-trf: #8a8780;
   --good: #2f7d5b; --bad: #c8553d; --warn: #b7791f; --sel: #eef2fb;
   --r: 10px; --font: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Segoe UI", sans-serif;
 }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #151514; --panel: #1e1e1c; --ink: #ecebe6; --ink2: #9b9a94; --line: #2f2e2b; --grid: #2a2a27;
-    --c-income: #58b88d; --c-expense: #e57a62; --c-accent: #7b9cf0; --sel: #232a3a; }
+    --c-income: #58b88d; --brand: #2f7d5b; --c-expense: #e57a62; --c-accent: #7b9cf0; --sel: #232a3a; }
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
@@ -25,7 +25,7 @@ h3 { font-size: 14px; margin: 0 0 8px; }
 /* 버튼·입력 */
 button, .btn { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 8px 14px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
 button:hover, .btn:hover { border-color: var(--ink2); }
-button.primary { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+button.primary { background: var(--brand); color: #fff; border-color: var(--brand); }
 button.primary:disabled { opacity: .4; cursor: default; }
 button.ghost { background: transparent; }
 button.danger { color: var(--bad); }
@@ -41,7 +41,7 @@ label { display: grid; gap: 4px; font-size: 13px; color: var(--ink2); }
 .lock-card form { display: grid; gap: 12px; }
 .lock-card .ver { font-size: 11px; color: var(--ink2); margin: 0; text-align: center; }
 .brand { font-weight: 700; display: flex; align-items: center; gap: 8px; }
-.logo { width: 26px; height: 26px; border-radius: 7px; background: var(--ink); color: var(--panel); display: grid; place-items: center; font-size: 14px; }
+.logo { width: 28px; height: 28px; flex: none; display: block; }
 
 /* 셸 */
 .shell { display: grid; grid-template-columns: 200px 1fr; min-height: 100vh; }
@@ -130,3 +130,15 @@ details summary { cursor: pointer; color: var(--c-accent); margin: 8px 0; }
   .tbl th, .tbl td { padding: 6px 5px; white-space: nowrap; }
   .k-val { font-size: 19px; }
 }
+
+/* 드라이브 동기화 */
+.sync { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--ink2); }
+.sync .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); flex: none; }
+.sync.ok .dot { background: var(--good); }
+.sync.pending .dot, .sync.login .dot, .sync.busy .dot { background: var(--warn); }
+.sync.conflict .dot, .sync.choose .dot, .sync.needpin .dot, .sync.error .dot { background: var(--bad); }
+.sync button.link { padding: 0; font-size: 12px; }
+.choose { background: var(--sel); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+.choose p { margin: 0 0 8px; }
+label.check { display: flex; gap: 8px; align-items: center; margin-top: 14px; color: var(--ink); }
+@media (max-width: 860px) { .side-foot .small { display: none; } .mobile-sync { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; } }

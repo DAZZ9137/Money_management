@@ -1,6 +1,7 @@
 // 셀프자산관리 UI — 1단계: PIN 잠금, 엑셀 불러오기, 기기 저장(암호화), 백업, 홈·소비·거래·데이터 화면
 
-const APP_VERSION = '0.1.1';
+const APP_VERSION = '0.2.0';
+const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><rect x="104" y="292" width="72" height="120" rx="20" fill="#f6f5f2" opacity=".55"/><rect x="220" y="220" width="72" height="192" rx="20" fill="#f6f5f2" opacity=".8"/><rect x="336" y="140" width="72" height="272" rx="20" fill="#f6f5f2"/><circle cx="372" cy="92" r="30" fill="#f2c14e"/></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
 
@@ -80,6 +81,138 @@ async function persist() {
   S.store.meta.saveCount = (S.store.meta.saveCount || 0) + 1;
   S.store.meta.appVersion = APP_VERSION;
   await DB.set('vault', await encryptJson(S.key, S.salt, S.store));
+  await Sync.afterLocalSave();
+}
+
+// ───────── 드라이브 동기화 ─────────
+const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '-');
+const Sync = {
+  state: 'off', msg: '', remote: null,
+  connected: () => !!S.profile?.drive?.fileId,
+  viewOnly: () => !!S.profile?.viewOnly,
+  async saveProfile() { await DB.set('profile', S.profile); },
+  set(state, msg = '') { this.state = state; this.msg = msg; const el = $('#sync-line'); if (el) el.outerHTML = syncLine(); bindSyncLine(); },
+  async envelope() {
+    return { app: 'jasan-app', kind: 'drive', owner: S.store.meta.owner, savedAt: S.store.meta.savedAt, vault: await encryptJson(S.key, S.salt, S.store) };
+  },
+  fail(e) {
+    if (e.code === 'auth') this.set('login', '구글 로그인이 필요합니다');
+    else if (e.code === 'notfound') this.set('error', '드라이브 파일이 없거나 휴지통에 있습니다. 연결을 해제하고 다시 연결하세요');
+    else this.set('error', e.message || '동기화 실패');
+  },
+  async afterLocalSave() {
+    if (!this.connected() || this.viewOnly()) return;
+    S.profile.drive.dirty = true;
+    await this.saveProfile();
+    if (!Drive.hasToken()) return this.set('pending', '드라이브에 아직 저장되지 않았습니다');
+    await this.push();
+  },
+  async push({ force = false } = {}) {
+    const d = S.profile.drive;
+    try {
+      this.set('busy', '드라이브에 저장 중…');
+      const m = await Drive.meta(d.fileId);
+      if (m.trashed) { const e = new Error(); e.code = 'notfound'; throw e; }
+      if (!force && d.lastRemoteTime && m.modifiedTime !== d.lastRemoteTime) {
+        this.remote = { doc: await Drive.download(d.fileId), modifiedTime: m.modifiedTime };
+        return this.set('conflict', '다른 기기에서 드라이브 내용이 바뀌었습니다');
+      }
+      const r = await Drive.update(d.fileId, await this.envelope());
+      Object.assign(d, { lastRemoteTime: r.modifiedTime, dirty: false, lastSync: new Date().toISOString() });
+      await this.saveProfile();
+      this.remote = null;
+      this.set('ok');
+    } catch (e) { this.fail(e); }
+  },
+  async pull() {
+    const d = S.profile.drive;
+    try {
+      this.set('busy', '드라이브 확인 중…');
+      const m = await Drive.meta(d.fileId);
+      if (m.trashed) { const e = new Error(); e.code = 'notfound'; throw e; }
+      if (m.modifiedTime === d.lastRemoteTime) {
+        if (d.dirty && !this.viewOnly()) return this.push();
+        d.lastSync = new Date().toISOString(); await this.saveProfile();
+        return this.set('ok');
+      }
+      const doc = await Drive.download(d.fileId);
+      if (d.dirty && !this.viewOnly()) { this.remote = { doc, modifiedTime: m.modifiedTime }; return this.set('conflict', '이 기기와 드라이브 모두 바뀌었습니다'); }
+      await this.adopt(doc, m.modifiedTime);
+    } catch (e) { this.fail(e); }
+  },
+  /** 드라이브 내용을 이 기기에 적용. 암호화 기준(PIN)이 다르면 PIN을 물어본다. */
+  async adopt(doc, modifiedTime, pin) {
+    if (!doc?.vault) throw new Error('드라이브 파일 형식이 올바르지 않습니다.');
+    const salt = unb64(doc.vault.salt);
+    let key = S.key;
+    if (b64(salt) !== b64(S.salt)) {
+      if (!pin) { this.remote = { doc, modifiedTime }; this.set('needpin', '드라이브 파일의 PIN을 입력하세요'); if (S.view === 'data') renderApp(); return false; }
+      key = await deriveKey(pin, salt);
+    }
+    const data = await decryptJson(key, doc.vault);
+    data.meta.owner = S.store.meta.owner;
+    S.store = data; S.key = key; S.salt = salt;
+    await DB.set('vault', await encryptJson(S.key, S.salt, S.store));
+    Object.assign(S.profile.drive, { lastRemoteTime: modifiedTime, dirty: false, lastSync: new Date().toISOString() });
+    await this.saveProfile();
+    this.remote = null;
+    this.state = 'ok'; this.msg = '';
+    renderApp();
+    toast(`드라이브의 최신 내용(${fmtTime(doc.savedAt)} 저장)을 불러왔습니다.`, 'ok');
+    return true;
+  },
+  async connect() {
+    this.set('busy', '드라이브 연결 중…');
+    const folderId = await Drive.ensureFolder();
+    const name = `${S.store.meta.owner}.json`;
+    const f = await Drive.findFile(folderId, name);
+    S.profile.drive = { folderId, fileName: name, fileId: f?.id || null, lastRemoteTime: null, dirty: false, lastSync: null };
+    if (!f) {
+      const r = await Drive.create(folderId, name, await this.envelope());
+      Object.assign(S.profile.drive, { fileId: r.id, lastRemoteTime: r.modifiedTime, lastSync: new Date().toISOString() });
+      await this.saveProfile();
+      this.state = 'ok'; renderApp();
+      return toast(`드라이브 '${DRIVE_FOLDER}/${name}'에 저장했습니다.`, 'ok');
+    }
+    await this.saveProfile();
+    const doc = await Drive.download(f.id);
+    if (!S.store.transactions.length) return this.adopt(doc, f.modifiedTime);
+    this.remote = { doc, modifiedTime: f.modifiedTime };
+    this.state = 'choose'; this.msg = '드라이브에 이미 데이터가 있습니다. 어느 쪽을 쓸지 고르세요'; renderApp();
+  },
+  async overwriteRemote() { await this.push({ force: true }); renderApp(); },
+  async disconnect() { S.profile.drive = null; await this.saveProfile(); Drive.dropToken(); this.state = 'off'; this.remote = null; renderApp(); },
+  async onUnlock() {
+    if (!this.connected()) { this.state = 'off'; return; }
+    Drive.restoreToken();
+    Drive.loadGis().catch(() => {});
+    if (Drive.hasToken()) await this.pull();
+    else this.set('login', S.profile.drive.dirty ? '드라이브에 아직 저장되지 않았습니다' : '드라이브 최신 내용을 확인하려면 로그인하세요');
+  },
+};
+
+/** 버튼 클릭 안에서: 필요하면 구글 로그인 후 작업 실행 */
+async function withDrive(fn, { consent = false } = {}) {
+  try {
+    if (!Drive.hasToken() || consent) await Drive.requestToken({ consent });
+    await fn();
+  } catch (e) { Sync.fail(e); toast(e.message || '동기화 실패', 'error'); }
+}
+
+function syncLine() {
+  if (!Sync.connected() && Sync.state === 'off') return '<div id="sync-line" class="sync off small">드라이브 연결 안 됨</div>';
+  const d = S.profile?.drive || {};
+  const label = { ok: `드라이브 동기화됨 · ${fmtTime(d.lastSync)}`, busy: Sync.msg, pending: '드라이브 저장 대기', login: '드라이브 로그인 필요', conflict: '드라이브와 내용이 다름', choose: '드라이브 데이터 선택 필요', needpin: '드라이브 PIN 확인 필요', error: '드라이브 오류' }[Sync.state] || '드라이브';
+  const btn = { pending: '지금 저장', login: '로그인', conflict: '확인', choose: '확인', needpin: '확인', error: '다시 시도', ok: '동기화' }[Sync.state];
+  return `<div id="sync-line" class="sync ${Sync.state} small" title="${esc(Sync.msg)}"><span class="dot"></span><span>${esc(label)}</span>${btn ? `<button class="link" id="sync-btn">${btn}</button>` : ''}</div>`;
+}
+function bindSyncLine() {
+  const b = $('#sync-btn');
+  if (!b) return;
+  b.onclick = () => {
+    if (['conflict', 'choose', 'needpin'].includes(Sync.state) || !Sync.connected()) { S.view = 'data'; return renderApp(); }
+    withDrive(() => (S.profile.drive.dirty && !Sync.viewOnly() ? Sync.push() : Sync.pull()));
+  };
 }
 
 function lock() {
@@ -99,7 +232,7 @@ function renderLock() {
   $('#root').innerHTML = `
   <div class="lock">
     <div class="lock-card">
-      <div class="brand"><span class="logo">₩</span> 셀프자산관리</div>
+      <div class="brand">${LOGO} 셀프자산관리</div>
       ${first ? `
         <h1>처음 설정</h1>
         <p class="muted">이 기기에 저장되는 데이터는 PIN으로 암호화됩니다. PIN을 잊으면 백업 파일 없이는 복구할 수 없습니다.</p>
@@ -152,6 +285,7 @@ function renderLock() {
         S.store = await decryptJson(key, vault);
         S.key = key; S.salt = salt; S.failCount = 0;
         renderApp();
+        Sync.onUnlock();
       } catch {
         S.failCount++;
         if (S.failCount >= 5) { S.lockedUntil = Date.now() + 30000; S.failCount = 0; toast('5회 틀려 30초간 잠깁니다.', 'error'); }
@@ -218,10 +352,12 @@ function renderApp() {
   $('#root').innerHTML = `
   <div class="shell">
     <aside class="side">
-      <div class="brand"><span class="logo">₩</span> 셀프자산관리</div>
+      <div class="brand">${LOGO} 셀프자산관리</div>
       <div class="who">${esc(S.store.meta.owner)}</div>
       <nav>${NAV.map(([k, l]) => `<button data-view="${k}" class="${S.view === k ? 'on' : ''}">${l}</button>`).join('')}</nav>
       <div class="side-foot">
+        ${window.innerWidth >= 860 ? syncLine() : ''}
+        ${Sync.viewOnly() ? '<div class="small muted">조회 전용 기기</div>' : ''}
         <button id="lock-btn" class="ghost">잠그기</button>
         <div class="muted small">마지막 저장 ${S.store.meta.savedAt ? new Date(S.store.meta.savedAt).toLocaleString('ko-KR') : '-'}</div>
       </div>
@@ -230,8 +366,10 @@ function renderApp() {
   </div>`;
   $('.side nav').onclick = (e) => { const b = e.target.closest('[data-view]'); if (b) { S.view = b.dataset.view; renderApp(); } };
   $('#lock-btn').onclick = lock;
+  bindSyncLine();
   const main = $('#main');
   ({ home: viewHome, spend: viewSpend, tx: viewTx, data: viewData })[S.view](main, months);
+  if (window.innerWidth < 860) { main.insertAdjacentHTML('afterbegin', `<div class="mobile-sync">${syncLine()}</div>`); bindSyncLine(); }
 }
 
 function monthSelect(id, months, value, { all = false } = {}) {
@@ -338,7 +476,7 @@ function viewTx(main, months) {
       <td class="nowrap">${t.date.slice(0, 10)}</td><td>${esc(t.asset)}</td>
       <td>${esc(t.category)}<span class="muted"> / ${esc(t.subcategory)}</span></td><td>${esc(t.description)}</td>
       <td class="r nowrap ${t.type === '수입' ? 'inc' : t.type === '지출' ? 'exp' : 'trf'}">${won(t.amount)}</td><td class="nowrap">${esc(t.type)}</td>
-      <td class="c">${t.type === '수입' ? `<input type="checkbox" data-id="${t.id}" ${S.store.flags[t.id]?.nonIncome ? 'checked' : ''}>` : ''}</td></tr>`).join('')}</tbody></table>
+      <td class="c">${t.type === '수입' ? `<input type="checkbox" data-id="${t.id}" ${S.store.flags[t.id]?.nonIncome ? 'checked' : ''} ${Sync.viewOnly() ? 'disabled' : ''}>` : ''}</td></tr>`).join('')}</tbody></table>
     ${list.length > shown.length ? `<button class="link more" id="more">더 보기 (${nf.format(list.length - shown.length)}건 남음)</button>` : ''}
   </section>`;
   $('#f-month').onchange = (e) => { S.ui.txMonth = e.target.value; S.ui.txLimit = 200; renderApp(); };
@@ -371,13 +509,65 @@ async function parseFiles(fileList) {
   return out;
 }
 
+function driveCard() {
+  const d = S.profile?.drive;
+  const cid = Drive.clientId();
+  const r = Sync.remote?.doc;
+  let body;
+  if (!cid) {
+    body = `<p class="muted">구글 클라우드에서 만든 OAuth 클라이언트 ID가 필요합니다. 관리자가 한 번만 설정하면 됩니다.</p>
+      <form id="cid-form" class="inline-form"><label>OAuth 클라이언트 ID<input name="cid" placeholder="xxxx.apps.googleusercontent.com" required></label><button>저장</button></form>`;
+  } else if (!d?.fileId) {
+    body = `<p class="muted">PC에서 저장한 내용을 폰에서 볼 수 있게 구글드라이브의 <b>${DRIVE_FOLDER}/${esc(S.store.meta.owner)}.json</b> 파일에 보관합니다. 파일은 PIN으로 암호화되어 구글도 내용을 볼 수 없습니다.</p>
+      <div class="row"><button class="primary" id="drv-connect">구글드라이브 연결</button></div>`;
+  } else {
+    body = `<ul class="facts">
+        <li>파일: <b>${DRIVE_FOLDER}/${esc(d.fileName)}</b></li>
+        <li>상태: <b>${esc({ ok: '동기화됨', busy: Sync.msg, pending: '저장 대기', login: '로그인 필요', conflict: '내용이 다름', choose: '데이터 선택 필요', needpin: 'PIN 확인 필요', error: Sync.msg }[Sync.state] || '-')}</b> · 마지막 동기화 ${fmtTime(d.lastSync)}</li>
+      </ul>
+      ${['conflict', 'choose'].includes(Sync.state) && r ? `<div class="choose">
+        <p>${esc(Sync.msg)}. 어느 쪽 내용을 남길까요?</p>
+        <div class="row">
+          <button class="primary" id="drv-take">드라이브 내용 쓰기 (${fmtTime(r.savedAt)} 저장)</button>
+          ${Sync.viewOnly() ? '' : `<button id="drv-keep">이 기기 내용으로 드라이브 덮어쓰기 (${fmtTime(S.store.meta.savedAt)} 저장)</button>`}
+        </div></div>` : ''}
+      ${Sync.state === 'needpin' ? `<form id="drv-pin" class="inline-form"><label>드라이브 파일을 저장한 기기의 PIN<input name="pin" type="password" inputmode="numeric" required autocomplete="off"></label><button class="primary">확인</button></form>
+        <p class="muted small">확인되면 이 기기의 PIN도 같은 PIN으로 바뀝니다.</p>` : ''}
+      <div class="row"><button id="drv-sync">지금 동기화</button><button class="ghost" id="drv-off">연결 해제</button></div>`;
+  }
+  return `<section class="card" id="drive-card">
+    <h2>구글드라이브 동기화</h2>${body}
+    <label class="check"><input type="checkbox" id="view-only" ${Sync.viewOnly() ? 'checked' : ''}> 이 기기는 조회 전용 (폰 권장: 불러오기·수정 없이 드라이브 내용만 봅니다)</label>
+  </section>`;
+}
+function bindDriveCard() {
+  if (Drive.clientId()) Drive.loadGis().catch(() => {});
+  const on = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
+  const cf = $('#cid-form');
+  if (cf) cf.onsubmit = (e) => { e.preventDefault(); Drive.setClientId(e.target.cid.value); toast('클라이언트 ID를 저장했습니다.', 'ok'); renderApp(); };
+  on('#drv-connect', () => withDrive(() => Sync.connect()));
+  on('#drv-sync', () => withDrive(() => (S.profile.drive.dirty && !Sync.viewOnly() ? Sync.push() : Sync.pull())));
+  on('#drv-off', async () => { if (confirm('드라이브 연결을 해제합니다. 드라이브의 파일은 지우지 않습니다. 계속할까요?')) await Sync.disconnect(); });
+  on('#drv-take', () => withDrive(async () => { await Sync.adopt(Sync.remote.doc, Sync.remote.modifiedTime); }));
+  on('#drv-keep', () => withDrive(() => Sync.overwriteRemote()));
+  const pf = $('#drv-pin');
+  if (pf) pf.onsubmit = async (e) => {
+    e.preventDefault();
+    try { await Sync.adopt(Sync.remote.doc, Sync.remote.modifiedTime, e.target.pin.value); toast('이 기기의 PIN이 드라이브 파일의 PIN과 같아졌습니다.', 'ok'); }
+    catch { toast('PIN이 맞지 않습니다.', 'error'); }
+  };
+  const vo = $('#view-only');
+  vo.onchange = async () => { S.profile.viewOnly = vo.checked; await DB.set('profile', S.profile); renderApp(); };
+}
+
 function viewData(main) {
   const st = S.store;
   const dc = dataCheck(st.transactions);
   const p = S.pendingImport;
   main.innerHTML = `
   <header class="page-head"><h1>데이터·설정</h1></header>
-  <section class="card">
+  ${driveCard()}
+  <section class="card ${Sync.viewOnly() ? 'hidden' : ''}">
     <h2>편한가계부 엑셀 불러오기</h2>
     <label class="drop" id="drop">
       <input type="file" id="file" accept=".xlsx" multiple hidden>
@@ -412,7 +602,7 @@ function viewData(main) {
       </ul>
       ${dc.unclassified.length ? `<details><summary>미분류 지출 보기</summary><table class="tbl"><tbody>${dc.unclassified.map((t) => `<tr><td class="nowrap">${t.date.slice(0, 10)}</td><td>${esc(t.description)}</td><td class="r">${won(t.amount)}</td></tr>`).join('')}</tbody></table></details>` : ''}
       <h2 class="mt">불러오기 기록</h2>
-      ${st.imports.length ? `<table class="tbl"><thead><tr><th>일시</th><th>파일</th><th>월</th><th class="r">거래</th></tr></thead><tbody>${[...st.imports].reverse().slice(0, 20).map((r) => `<tr><td class="nowrap">${new Date(r.at).toLocaleString('ko-KR')}</td><td>${esc(r.files.join(', '))}</td><td>${esc(r.months.join(', '))}</td><td class="r">${r.count}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">아직 없습니다.</p>'}
+      ${st.imports.length ? `<table class="tbl"><thead><tr><th>일시</th><th>파일</th><th>월</th><th class="r">거래</th></tr></thead><tbody>${[...st.imports].reverse().slice(0, 20).map((r) => `<tr><td class="nowrap">${new Date(r.at).toLocaleString('ko-KR')}</td><td title="${esc(r.files.join('\n'))}">${esc(r.files.length > 1 ? `${r.files[0]} 외 ${r.files.length - 1}개` : r.files[0] || '')}</td><td class="nowrap">${esc(r.months.length > 1 ? `${r.months[0]} ~ ${r.months.at(-1)}` : r.months[0] || '')}</td><td class="r">${r.count}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">아직 없습니다.</p>'}
     </section>
     <section class="card">
       <h2>백업</h2>
@@ -431,6 +621,7 @@ function viewData(main) {
     </section>
   </div>`;
 
+  bindDriveCard();
   const handle = async (files) => {
     if (!files.length) return;
     const parsed = await parseFiles([...files]);
