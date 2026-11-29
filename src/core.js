@@ -63,7 +63,8 @@ function colIndex(ref) {
   return n - 1;
 }
 
-export async function readXlsxRows(buffer, sheetIndex = 0) {
+/** sheetRef: 시트 순번(0부터) 또는 시트 이름. 반환값에 전체 시트 이름 목록(sheetNames)도 담는다. */
+export async function readXlsxRows(buffer, sheetRef = 0) {
   const zip = await unzip(buffer);
   const sst = [];
   const sstXml = await zip.text('xl/sharedStrings.xml');
@@ -77,8 +78,9 @@ export async function readXlsxRows(buffer, sheetIndex = 0) {
     const target = relMap[a['r:id']] || '';
     return { name: a.name, path: target.startsWith('/') ? target.slice(1) : 'xl/' + target.replace(/^\.?\//, '') };
   });
-  if (!sheets.length) return { sheetName: '', rows: [] };
-  const sheet = sheets[Math.min(sheetIndex, sheets.length - 1)];
+  if (!sheets.length) return { sheetName: '', sheetNames: [], rows: [] };
+  const byName = typeof sheetRef === 'string' ? sheets.find((s) => s.name === sheetRef) : null;
+  const sheet = byName || sheets[Math.min(typeof sheetRef === 'number' ? sheetRef : 0, sheets.length - 1)];
   const xml = await zip.text(sheet.path);
   const rows = [];
   for (const rm of xml.matchAll(/<row\b[^>]*?(?:\/>|>([\s\S]*?)<\/row>)/g)) {
@@ -103,7 +105,7 @@ export async function readXlsxRows(buffer, sheetIndex = 0) {
     }
     rows.push(Array.from(cells, (v) => (v === undefined ? null : v)));
   }
-  return { sheetName: sheet.name, rows };
+  return { sheetName: sheet.name, sheetNames: sheets.map((s) => s.name), rows };
 }
 
 // ───────── 거래 정규화 ─────────
@@ -266,4 +268,163 @@ export function dataCheck(txs) {
     if (next !== months[i]) gaps.push(`${months[i - 1]} → ${months[i]}`);
   }
   return { months, unclassified, accounts, gaps };
+}
+
+// ───────── 저축 구성·투자 이체 (기존 대시보드 v1.3.0 규칙 이식) ─────────
+const squash = (s) => String(s || '').toLowerCase().replace(/\s+/g, '');
+export const DEFAULT_SETTINGS = {
+  // 이체 목적지(분류·소분류)에 이 문구가 있으면 저축·투자 납입으로 본다
+  savingsKeywords: ['증권)', '미래에셋)', 'sema)', '적금', 'bs)', 'ub)'],
+  // 계좌·분류·내용에 이 문구가 있으면 투자 이체로 본다 (BS), UB) 약어는 가상자산)
+  investKeywords: ['미래에셋', '메리츠', '연금', 'isa', '주식', '빗썸', '업비트', '증권'],
+};
+export function isSavingsTransfer(t, keywords) {
+  if (!isTransfer(t.type)) return false;
+  const dest = squash(`${t.category} ${t.subcategory}`);
+  return keywords.some((k) => k && dest.includes(squash(k)));
+}
+export function savingsByMonth(txs, keywords) {
+  const m = {};
+  for (const t of txs) if (isSavingsTransfer(t, keywords)) m[t.month] = (m[t.month] || 0) + t.amount;
+  return m;
+}
+const COIN_ALIAS = /(^|[^a-z0-9])(bs|ub)\s*\)/i;
+export function investmentTransfers(txs, month, keywords) {
+  return txs.filter((t) => (!month || t.month === month) && isTransfer(t.type) && (() => {
+    const h = `${t.asset} ${t.category} ${t.subcategory} ${t.description}`.toLowerCase();
+    return keywords.some((k) => k && h.includes(k.toLowerCase())) || COIN_ALIAS.test(h);
+  })());
+}
+export const incomeBySub = (txs, month, cat, flags = {}) => groupSum(txs.filter((t) => t.type === TX_TYPES.INCOME && inMonth(month)(t) && t.category === cat && !flags[t.id]?.nonIncome), (t) => t.subcategory);
+
+// ───────── 자산현황(평가액) 시트 ─────────
+function cellDate(v) {
+  if (typeof v === 'number' && v > 20000 && v < 80000) return excelSerialToIso(v).slice(0, 10);
+  const s = clean(v);
+  let m = /^(\d{4})[-./](\d{1,2})[-./](\d{1,2})/.exec(s);
+  if (m) return `${m[1]}-${pad(m[2])}-${pad(m[3])}`;
+  m = /^(\d{4})[-./년\s]+(\d{1,2})월?$/.exec(s);
+  if (m) { const y = +m[1], mo = +m[2]; const last = new Date(Date.UTC(y, mo, 0)).getUTCDate(); return `${y}-${pad(mo)}-${pad(last)}`; }
+  return null;
+}
+/**
+ * 가로형 자산현황 시트: A=구분, B=계좌, C=기준원금(선택), 그 오른쪽=평가일 열.
+ * '*'로 시작하는 행 아래는 상위 계좌의 세부 내역으로 보고 합계에서 빼도록 detail 표시를 한다.
+ */
+export function parseValuationSheet(rows) {
+  let hi = -1, best = 0;
+  rows.slice(0, 8).forEach((r, i) => { const n = (r || []).slice(2).filter((v) => cellDate(v)).length; if (n > best) { best = n; hi = i; } });
+  if (hi < 0) return { ok: false, error: '평가일(날짜) 열을 찾지 못했습니다. A=구분, B=계좌, C=기준원금, D열부터 날짜 형식인지 확인하세요.', records: [] };
+  const header = rows[hi];
+  const label = (col) => rows.slice(0, hi + 1).map((r) => clean((r || [])[col])).join('').replace(/\s/g, '');
+  const hasBaseline = label(2).includes('기준원금');
+  const separateDate = label(3).includes('원금기준일');
+  const start = separateDate ? 4 : hasBaseline ? 3 : 2;
+  const dateCols = header.map((v, i) => ({ i, date: i >= start ? cellDate(v) : null })).filter((c) => c.date);
+  const records = [];
+  let category = '', detail = false;
+  for (const r of rows.slice(hi + 1)) {
+    if (!r) continue;
+    const a = clean(r[0]), b = clean(r[1]).replace(/\s+/g, ' ');
+    if (a.startsWith('*')) { detail = true; category = ''; continue; }
+    if (a) category = a;
+    if (!b) continue;
+    const baseline = hasBaseline && clean(r[2]) !== '' ? amountOf(r[2]) : null;
+    const baselineDate = separateDate ? cellDate(r[3]) : hasBaseline && dateCols.length ? dateCols[0].date : null;
+    for (const c of dateCols) {
+      if (r[c.i] == null || clean(r[c.i]) === '') continue;
+      records.push({ date: c.date, month: c.date.slice(0, 7), category: category || '미분류', account: b,
+        amount: amountOf(r[c.i]), baseline, baselineDate, detail, parent: detail ? category : '' });
+    }
+  }
+  return { ok: records.length > 0, error: records.length ? '' : '읽을 행이 없습니다.', records, dates: dateCols.map((c) => c.date) };
+}
+
+export const isDebtRecord = (r) => /전세금|보증금/.test(r.category + r.account) || r.category.includes('대출');
+/** 부동산·주식·가상자산 중 하나, 비교 대상이 아니면 null (기존 대시보드 규칙) */
+export function assetGroup(r) {
+  const cat = r.category.trim().toLowerCase(), acc = r.account.trim().toLowerCase(), both = `${cat} ${acc}`;
+  if (/전세금|보증금|대출|증여/.test(both)) return null;
+  if (cat.includes('부동산')) return '부동산';
+  if (/가상자산|암호화폐|코인|빗썸|업비트|bitcoin|crypto/.test(both) || /^(bs|ub)(\)|$)/.test(acc)) return '가상자산';
+  if (['저축', '적금', '예금', '자유입출금'].includes(cat)) return null;
+  if (['투자', '주식', '증권'].includes(cat) || /미래에셋|메리츠|isa|주식|증권|etf/.test(acc)) return '주식';
+  return null;
+}
+export const ASSET_GROUPS = ['부동산', '주식', '가상자산'];
+
+/** 평가일별 자산군 합계. 세부 내역 행은 상위 계좌에 이미 포함되어 있어 더하지 않는다. */
+export function valuationSummary(vals) {
+  const dates = [...new Set(vals.map((v) => v.date))].sort();
+  return dates.map((date) => {
+    const rows = vals.filter((v) => v.date === date);
+    const g = { 부동산: 0, 주식: 0, 가상자산: 0 }, excluded = [], details = [];
+    let debt = 0;
+    for (const r of rows) {
+      if (r.detail) { details.push(r); continue; }
+      if (isDebtRecord(r)) { debt += r.amount; continue; }
+      const k = assetGroup(r);
+      if (k) g[k] += r.amount; else excluded.push(r);
+    }
+    return { date, groups: g, total: ASSET_GROUPS.reduce((s, k) => s + g[k], 0), debt, excluded, details, rows };
+  });
+}
+
+// ───────── 투자 원금·수익률 (portfolio_core 이식) ─────────
+const PERF_EXCLUDED = ['자유입출금', '대출', '증여', '전세금', '보증금'];
+const norm = (s) => String(s || '').toLowerCase().replace(/\s+/g, '');
+function resolveAccount(label, names) {
+  const n = norm(label);
+  if (!n) return null;
+  let m = names.filter((a) => norm(a) === n);
+  if (m.length === 1) return m[0];
+  m = names.filter((a) => n.includes(norm(a)) || norm(a).includes(n));
+  return m.length === 1 ? m[0] : null;
+}
+function investFlows(txs, names) {
+  const flows = {}, ambiguous = [];
+  for (const t of txs) {
+    if (!isTransfer(t.type)) continue;
+    const src = resolveAccount(t.asset, names);
+    const dst = resolveAccount(t.category, names) || resolveAccount(t.subcategory, names);
+    if (src && dst) continue;
+    if (dst && !src) (flows[dst] ||= []).push([t.date.slice(0, 10), t.amount]);
+    else if (src && !dst) {
+      if (t.type.includes('이체수입')) (flows[src] ||= []).push([t.date.slice(0, 10), t.amount]);
+      else if (t.type.includes('이체지출')) ambiguous.push(t);
+    }
+  }
+  return { flows, ambiguous };
+}
+const days = (a, b) => (Date.parse(b) - Date.parse(a)) / 864e5;
+export function xirr(cf) {
+  if (!cf.length || !cf.some(([, v]) => v < 0) || !cf.some(([, v]) => v > 0)) return null;
+  const t0 = cf.reduce((m, [d]) => (d < m ? d : m), cf[0][0]);
+  const npv = (r) => cf.reduce((s, [d, v]) => s + v / Math.pow(1 + r, days(t0, d) / 365.25), 0);
+  let lo = -0.9999, hi = 10, a = npv(lo), b = npv(hi);
+  if (!isFinite(a) || !isFinite(b) || a * b > 0) return null;
+  for (let i = 0; i < 100; i++) { const mid = (lo + hi) / 2, v = npv(mid); if (v * a > 0) { lo = mid; a = v; } else hi = mid; }
+  return ((lo + hi) / 2) * 100;
+}
+/** 평가액 행마다 원금(기준원금 + 기준일 이후 가계부 순납입)과 수익률을 계산한다. */
+export function performance(vals, txs) {
+  const usable = vals.filter((v) => !PERF_EXCLUDED.some((x) => (v.category + ' ' + v.account).includes(x)));
+  const names = [...new Set(usable.map((v) => v.account))];
+  const { flows, ambiguous } = investFlows(txs, names);
+  const rows = usable.map((v) => {
+    const start = v.baselineDate, initial = v.baseline;
+    let principal = null, rel = [];
+    if (initial != null && start) {
+      if (v.date === start) principal = initial;
+      else if (v.date > start) { rel = (flows[v.account] || []).filter(([d]) => d > start && d <= v.date); principal = initial + rel.reduce((s, [, x]) => s + x, 0); }
+      else { rel = (flows[v.account] || []).filter(([d]) => d > v.date && d <= start); principal = initial - rel.reduce((s, [, x]) => s + x, 0); }
+    }
+    const isProp = v.category.includes('부동산');
+    const cf = start && initial > 0 && v.date >= start ? [[start, -initial], ...rel.map(([d, x]) => [d, -x]), [v.date, v.amount]] : [];
+    return { ...v, principal, valuation: v.amount, gain: principal != null ? v.amount - principal : null,
+      returnPct: principal > 0 ? (v.amount / principal - 1) * 100 : null,
+      xirr: isProp || !cf.length ? null : xirr(cf), group: assetGroup(v),
+      status: principal == null ? '원금 미설정' : start && v.date < start ? '기준일 이전 역산' : '확인' };
+  });
+  return { rows, ambiguous };
 }

@@ -163,6 +163,27 @@ label.check { display: flex; gap: 8px; align-items: center; margin-top: 14px; co
 .row.tight { gap: 6px; }
 .row.tight button { flex: 1; justify-content: center; padding: 8px 6px; }
 
+/* 자산·투자 */
+.small-kpis .k-val { font-size: 18px; }
+.kpis.two { grid-template-columns: 1fr 1fr; }
+.pill { display: inline-block; font-size: 11.5px; padding: 2px 8px; border-radius: 999px; background: var(--bg); color: var(--ink2); white-space: nowrap; }
+.pill.on { background: var(--sel); color: var(--c-accent); }
+.pill.neg { color: var(--bad); }
+.tbl tr.sub td { color: var(--ink2); font-size: 12.5px; }
+.pad { padding: 16px 18px 0; }
+.row.between { justify-content: space-between; }
+.note.warn { color: var(--warn); }
+.sbars { display: grid; gap: 4px; }
+.sbar { display: grid; grid-template-columns: 120px 1fr 84px; gap: 10px; align-items: center; padding: 4px 0; }
+.sb-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-track { position: relative; height: 10px; background: var(--grid); border-radius: 5px; }
+.sb-mid { position: absolute; left: 50%; top: -3px; bottom: -3px; width: 1px; background: var(--ink2); }
+.sb-fill { position: absolute; top: 0; bottom: 0; border-radius: 5px; }
+.sb-fill.pos { background: var(--good); } .sb-fill.neg { background: var(--bad); }
+.sb-val { text-align: right; font-variant-numeric: tabular-nums; }
+form.kw { display: grid; gap: 10px; } form.kw input { width: 100%; }
+@media (max-width: 860px) { .side nav button { font-size: 12px; padding: 10px 2px; } .sbar { grid-template-columns: 90px 1fr 70px; } .kpis.two { grid-template-columns: 1fr 1fr; } }
+
 </style>
 </head>
 <body class="locked">
@@ -235,7 +256,8 @@ function colIndex(ref) {
   return n - 1;
 }
 
-async function readXlsxRows(buffer, sheetIndex = 0) {
+/** sheetRef: 시트 순번(0부터) 또는 시트 이름. 반환값에 전체 시트 이름 목록(sheetNames)도 담는다. */
+async function readXlsxRows(buffer, sheetRef = 0) {
   const zip = await unzip(buffer);
   const sst = [];
   const sstXml = await zip.text('xl/sharedStrings.xml');
@@ -249,8 +271,9 @@ async function readXlsxRows(buffer, sheetIndex = 0) {
     const target = relMap[a['r:id']] || '';
     return { name: a.name, path: target.startsWith('/') ? target.slice(1) : 'xl/' + target.replace(/^\.?\//, '') };
   });
-  if (!sheets.length) return { sheetName: '', rows: [] };
-  const sheet = sheets[Math.min(sheetIndex, sheets.length - 1)];
+  if (!sheets.length) return { sheetName: '', sheetNames: [], rows: [] };
+  const byName = typeof sheetRef === 'string' ? sheets.find((s) => s.name === sheetRef) : null;
+  const sheet = byName || sheets[Math.min(typeof sheetRef === 'number' ? sheetRef : 0, sheets.length - 1)];
   const xml = await zip.text(sheet.path);
   const rows = [];
   for (const rm of xml.matchAll(/<row\b[^>]*?(?:\/>|>([\s\S]*?)<\/row>)/g)) {
@@ -275,7 +298,7 @@ async function readXlsxRows(buffer, sheetIndex = 0) {
     }
     rows.push(Array.from(cells, (v) => (v === undefined ? null : v)));
   }
-  return { sheetName: sheet.name, rows };
+  return { sheetName: sheet.name, sheetNames: sheets.map((s) => s.name), rows };
 }
 
 // ───────── 거래 정규화 ─────────
@@ -440,6 +463,165 @@ function dataCheck(txs) {
   return { months, unclassified, accounts, gaps };
 }
 
+// ───────── 저축 구성·투자 이체 (기존 대시보드 v1.3.0 규칙 이식) ─────────
+const squash = (s) => String(s || '').toLowerCase().replace(/\s+/g, '');
+const DEFAULT_SETTINGS = {
+  // 이체 목적지(분류·소분류)에 이 문구가 있으면 저축·투자 납입으로 본다
+  savingsKeywords: ['증권)', '미래에셋)', 'sema)', '적금', 'bs)', 'ub)'],
+  // 계좌·분류·내용에 이 문구가 있으면 투자 이체로 본다 (BS), UB) 약어는 가상자산)
+  investKeywords: ['미래에셋', '메리츠', '연금', 'isa', '주식', '빗썸', '업비트', '증권'],
+};
+function isSavingsTransfer(t, keywords) {
+  if (!isTransfer(t.type)) return false;
+  const dest = squash(`${t.category} ${t.subcategory}`);
+  return keywords.some((k) => k && dest.includes(squash(k)));
+}
+function savingsByMonth(txs, keywords) {
+  const m = {};
+  for (const t of txs) if (isSavingsTransfer(t, keywords)) m[t.month] = (m[t.month] || 0) + t.amount;
+  return m;
+}
+const COIN_ALIAS = /(^|[^a-z0-9])(bs|ub)\s*\)/i;
+function investmentTransfers(txs, month, keywords) {
+  return txs.filter((t) => (!month || t.month === month) && isTransfer(t.type) && (() => {
+    const h = `${t.asset} ${t.category} ${t.subcategory} ${t.description}`.toLowerCase();
+    return keywords.some((k) => k && h.includes(k.toLowerCase())) || COIN_ALIAS.test(h);
+  })());
+}
+const incomeBySub = (txs, month, cat, flags = {}) => groupSum(txs.filter((t) => t.type === TX_TYPES.INCOME && inMonth(month)(t) && t.category === cat && !flags[t.id]?.nonIncome), (t) => t.subcategory);
+
+// ───────── 자산현황(평가액) 시트 ─────────
+function cellDate(v) {
+  if (typeof v === 'number' && v > 20000 && v < 80000) return excelSerialToIso(v).slice(0, 10);
+  const s = clean(v);
+  let m = /^(\d{4})[-./](\d{1,2})[-./](\d{1,2})/.exec(s);
+  if (m) return `${m[1]}-${pad(m[2])}-${pad(m[3])}`;
+  m = /^(\d{4})[-./년\s]+(\d{1,2})월?$/.exec(s);
+  if (m) { const y = +m[1], mo = +m[2]; const last = new Date(Date.UTC(y, mo, 0)).getUTCDate(); return `${y}-${pad(mo)}-${pad(last)}`; }
+  return null;
+}
+/**
+ * 가로형 자산현황 시트: A=구분, B=계좌, C=기준원금(선택), 그 오른쪽=평가일 열.
+ * '*'로 시작하는 행 아래는 상위 계좌의 세부 내역으로 보고 합계에서 빼도록 detail 표시를 한다.
+ */
+function parseValuationSheet(rows) {
+  let hi = -1, best = 0;
+  rows.slice(0, 8).forEach((r, i) => { const n = (r || []).slice(2).filter((v) => cellDate(v)).length; if (n > best) { best = n; hi = i; } });
+  if (hi < 0) return { ok: false, error: '평가일(날짜) 열을 찾지 못했습니다. A=구분, B=계좌, C=기준원금, D열부터 날짜 형식인지 확인하세요.', records: [] };
+  const header = rows[hi];
+  const label = (col) => rows.slice(0, hi + 1).map((r) => clean((r || [])[col])).join('').replace(/\s/g, '');
+  const hasBaseline = label(2).includes('기준원금');
+  const separateDate = label(3).includes('원금기준일');
+  const start = separateDate ? 4 : hasBaseline ? 3 : 2;
+  const dateCols = header.map((v, i) => ({ i, date: i >= start ? cellDate(v) : null })).filter((c) => c.date);
+  const records = [];
+  let category = '', detail = false;
+  for (const r of rows.slice(hi + 1)) {
+    if (!r) continue;
+    const a = clean(r[0]), b = clean(r[1]).replace(/\s+/g, ' ');
+    if (a.startsWith('*')) { detail = true; category = ''; continue; }
+    if (a) category = a;
+    if (!b) continue;
+    const baseline = hasBaseline && clean(r[2]) !== '' ? amountOf(r[2]) : null;
+    const baselineDate = separateDate ? cellDate(r[3]) : hasBaseline && dateCols.length ? dateCols[0].date : null;
+    for (const c of dateCols) {
+      if (r[c.i] == null || clean(r[c.i]) === '') continue;
+      records.push({ date: c.date, month: c.date.slice(0, 7), category: category || '미분류', account: b,
+        amount: amountOf(r[c.i]), baseline, baselineDate, detail, parent: detail ? category : '' });
+    }
+  }
+  return { ok: records.length > 0, error: records.length ? '' : '읽을 행이 없습니다.', records, dates: dateCols.map((c) => c.date) };
+}
+
+const isDebtRecord = (r) => /전세금|보증금/.test(r.category + r.account) || r.category.includes('대출');
+/** 부동산·주식·가상자산 중 하나, 비교 대상이 아니면 null (기존 대시보드 규칙) */
+function assetGroup(r) {
+  const cat = r.category.trim().toLowerCase(), acc = r.account.trim().toLowerCase(), both = `${cat} ${acc}`;
+  if (/전세금|보증금|대출|증여/.test(both)) return null;
+  if (cat.includes('부동산')) return '부동산';
+  if (/가상자산|암호화폐|코인|빗썸|업비트|bitcoin|crypto/.test(both) || /^(bs|ub)(\)|$)/.test(acc)) return '가상자산';
+  if (['저축', '적금', '예금', '자유입출금'].includes(cat)) return null;
+  if (['투자', '주식', '증권'].includes(cat) || /미래에셋|메리츠|isa|주식|증권|etf/.test(acc)) return '주식';
+  return null;
+}
+const ASSET_GROUPS = ['부동산', '주식', '가상자산'];
+
+/** 평가일별 자산군 합계. 세부 내역 행은 상위 계좌에 이미 포함되어 있어 더하지 않는다. */
+function valuationSummary(vals) {
+  const dates = [...new Set(vals.map((v) => v.date))].sort();
+  return dates.map((date) => {
+    const rows = vals.filter((v) => v.date === date);
+    const g = { 부동산: 0, 주식: 0, 가상자산: 0 }, excluded = [], details = [];
+    let debt = 0;
+    for (const r of rows) {
+      if (r.detail) { details.push(r); continue; }
+      if (isDebtRecord(r)) { debt += r.amount; continue; }
+      const k = assetGroup(r);
+      if (k) g[k] += r.amount; else excluded.push(r);
+    }
+    return { date, groups: g, total: ASSET_GROUPS.reduce((s, k) => s + g[k], 0), debt, excluded, details, rows };
+  });
+}
+
+// ───────── 투자 원금·수익률 (portfolio_core 이식) ─────────
+const PERF_EXCLUDED = ['자유입출금', '대출', '증여', '전세금', '보증금'];
+const norm = (s) => String(s || '').toLowerCase().replace(/\s+/g, '');
+function resolveAccount(label, names) {
+  const n = norm(label);
+  if (!n) return null;
+  let m = names.filter((a) => norm(a) === n);
+  if (m.length === 1) return m[0];
+  m = names.filter((a) => n.includes(norm(a)) || norm(a).includes(n));
+  return m.length === 1 ? m[0] : null;
+}
+function investFlows(txs, names) {
+  const flows = {}, ambiguous = [];
+  for (const t of txs) {
+    if (!isTransfer(t.type)) continue;
+    const src = resolveAccount(t.asset, names);
+    const dst = resolveAccount(t.category, names) || resolveAccount(t.subcategory, names);
+    if (src && dst) continue;
+    if (dst && !src) (flows[dst] ||= []).push([t.date.slice(0, 10), t.amount]);
+    else if (src && !dst) {
+      if (t.type.includes('이체수입')) (flows[src] ||= []).push([t.date.slice(0, 10), t.amount]);
+      else if (t.type.includes('이체지출')) ambiguous.push(t);
+    }
+  }
+  return { flows, ambiguous };
+}
+const days = (a, b) => (Date.parse(b) - Date.parse(a)) / 864e5;
+function xirr(cf) {
+  if (!cf.length || !cf.some(([, v]) => v < 0) || !cf.some(([, v]) => v > 0)) return null;
+  const t0 = cf.reduce((m, [d]) => (d < m ? d : m), cf[0][0]);
+  const npv = (r) => cf.reduce((s, [d, v]) => s + v / Math.pow(1 + r, days(t0, d) / 365.25), 0);
+  let lo = -0.9999, hi = 10, a = npv(lo), b = npv(hi);
+  if (!isFinite(a) || !isFinite(b) || a * b > 0) return null;
+  for (let i = 0; i < 100; i++) { const mid = (lo + hi) / 2, v = npv(mid); if (v * a > 0) { lo = mid; a = v; } else hi = mid; }
+  return ((lo + hi) / 2) * 100;
+}
+/** 평가액 행마다 원금(기준원금 + 기준일 이후 가계부 순납입)과 수익률을 계산한다. */
+function performance(vals, txs) {
+  const usable = vals.filter((v) => !PERF_EXCLUDED.some((x) => (v.category + ' ' + v.account).includes(x)));
+  const names = [...new Set(usable.map((v) => v.account))];
+  const { flows, ambiguous } = investFlows(txs, names);
+  const rows = usable.map((v) => {
+    const start = v.baselineDate, initial = v.baseline;
+    let principal = null, rel = [];
+    if (initial != null && start) {
+      if (v.date === start) principal = initial;
+      else if (v.date > start) { rel = (flows[v.account] || []).filter(([d]) => d > start && d <= v.date); principal = initial + rel.reduce((s, [, x]) => s + x, 0); }
+      else { rel = (flows[v.account] || []).filter(([d]) => d > v.date && d <= start); principal = initial - rel.reduce((s, [, x]) => s + x, 0); }
+    }
+    const isProp = v.category.includes('부동산');
+    const cf = start && initial > 0 && v.date >= start ? [[start, -initial], ...rel.map(([d, x]) => [d, -x]), [v.date, v.amount]] : [];
+    return { ...v, principal, valuation: v.amount, gain: principal != null ? v.amount - principal : null,
+      returnPct: principal > 0 ? (v.amount / principal - 1) * 100 : null,
+      xirr: isProp || !cf.length ? null : xirr(cf), group: assetGroup(v),
+      status: principal == null ? '원금 미설정' : start && v.date < start ? '기준일 이전 역산' : '확인' };
+  });
+  return { rows, ambiguous };
+}
+
 // 구글드라이브 연동 — 브라우저 전용(서버 없음). 권한은 drive.file: 이 앱이 만든 파일만 보고 쓴다.
 // 드라이브에는 PIN으로 암호화된 파일만 올라간다(구글도 내용을 읽을 수 없음).
 
@@ -549,7 +731,7 @@ const Drive = {
 
 // 셀프자산관리 UI — 1단계: PIN 잠금, 엑셀 불러오기, 기기 저장(암호화), 백업, 홈·소비·거래·데이터 화면
 
-const APP_VERSION = '0.3.0';
+const APP_VERSION = '0.4.0';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><rect x="104" y="292" width="72" height="120" rx="20" fill="#f6f5f2" opacity=".55"/><rect x="220" y="220" width="72" height="192" rx="20" fill="#f6f5f2" opacity=".8"/><rect x="336" y="140" width="72" height="272" rx="20" fill="#f6f5f2"/><circle cx="372" cy="92" r="30" fill="#f2c14e"/></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -619,12 +801,18 @@ const S = {
   store: null, // { meta, transactions, flags, imports }
   view: 'home',
   ui: { month: null, spendMonth: null, cat: null, txMonth: '', txType: '', txQuery: '', txLimit: 200 },
-  pendingImport: null,
+  pendingImport: null, pendingVal: null,
   failCount: 0, lockedUntil: 0, hiddenAt: 0,
   users: [], uid: null, lockMode: 'unlock',
 };
 
-const emptyStore = (owner) => ({ meta: { schema: 1, owner, createdAt: new Date().toISOString(), savedAt: null, saveCount: 0, appVersion: APP_VERSION }, transactions: [], flags: {}, imports: [] });
+const emptyStore = (owner) => ensureStore({ meta: { schema: 1, owner, createdAt: new Date().toISOString(), savedAt: null, saveCount: 0, appVersion: APP_VERSION }, transactions: [], flags: {}, imports: [] });
+/** 예전 버전 데이터에 새 항목(평가액, 설정)을 채운다 */
+function ensureStore(st) {
+  st.valuations ||= []; st.valuationImports ||= [];
+  st.settings = { ...DEFAULT_SETTINGS, ...(st.settings || {}) };
+  return st;
+}
 
 async function persist() {
   S.store.meta.savedAt = new Date().toISOString();
@@ -699,7 +887,7 @@ const Sync = {
       if (!pin) { this.remote = { doc, modifiedTime }; this.set('needpin', '드라이브 파일의 PIN을 입력하세요'); if (S.view === 'data') renderApp(); return false; }
       key = await deriveKey(pin, salt);
     }
-    const data = await decryptJson(key, doc.vault);
+    const data = ensureStore(await decryptJson(key, doc.vault));
     data.meta.owner = S.store.meta.owner;
     S.store = data; S.key = key; S.salt = salt;
     await DB.set(kV(), await encryptJson(S.key, S.salt, S.store));
@@ -889,7 +1077,7 @@ function renderLock() {
       try {
         const salt = unb64(vault.salt);
         const key = await deriveKey(f.pin.value, salt);
-        S.store = await decryptJson(key, vault);
+        S.store = ensureStore(await decryptJson(key, vault));
         S.key = key; S.salt = salt; S.failCount = 0;
         S.profile = (await DB.get(kP())) || { owner: cur.owner, createdAt: cur.createdAt };
         Drive.useUser(S.uid, S.profile.drive?.email || null);
@@ -960,7 +1148,7 @@ function hbars(items, { active, total } = {}) {
 }
 
 // ───────── 앱 셸 ─────────
-const NAV = [['home', '홈'], ['spend', '소비'], ['tx', '거래'], ['data', '데이터·설정']];
+const NAV = [['home', '홈'], ['spend', '소비'], ['asset', '자산'], ['invest', '투자'], ['tx', '거래'], ['data', '설정']];
 function renderApp() {
   document.body.classList.remove('locked');
   if (!S.store.transactions.length) S.view = 'data';
@@ -988,7 +1176,7 @@ function renderApp() {
   $('#switch-btn').onclick = lock;
   bindSyncLine();
   const main = $('#main');
-  ({ home: viewHome, spend: viewSpend, tx: viewTx, data: viewData })[S.view](main, months);
+  ({ home: viewHome, spend: viewSpend, asset: viewAsset, invest: viewInvest, tx: viewTx, data: viewData })[S.view](main, months);
   if (window.innerWidth < 860) { main.insertAdjacentHTML('afterbegin', `<div class="mobile-sync">${syncLine()}</div>`); bindSyncLine(); }
 }
 
@@ -1010,6 +1198,16 @@ function viewHome(main, months) {
   const cur = flow[i], prev = flow[i - 1];
   const inc = incomeByCategory(S.store.transactions, S.ui.month, S.store.flags);
   const nonIncome = cur.nonIncome;
+  const saved = savingsByMonth(S.store.transactions, S.store.settings.savingsKeywords)[S.ui.month] || 0;
+  const vs = valuationSummary(S.store.valuations).at(-1);
+  const valCard = vs ? `<section class="kpis small-kpis">
+    <div class="kpi"><div class="k-label">부동산 평가액 <span class="muted">· ${vs.date}</span></div><div class="k-val">${man(vs.groups.부동산)}원</div></div>
+    <div class="kpi"><div class="k-label">주식 평가액</div><div class="k-val">${man(vs.groups.주식)}원</div></div>
+    <div class="kpi"><div class="k-label">가상자산 평가액</div><div class="k-val">${man(vs.groups.가상자산)}원</div></div>
+    <div class="kpi"><div class="k-label">시트상 부채</div><div class="k-val neg">${man(vs.debt)}원</div><button class="link" id="go-asset">자산 화면 →</button></div>
+  </section>` : '';
+  if (S.ui.incCat && !inc.some((c) => c.name === S.ui.incCat)) S.ui.incCat = null;
+  const incSubs = S.ui.incCat ? incomeBySub(S.store.transactions, S.ui.month, S.ui.incCat, S.store.flags) : [];
   main.innerHTML = `
   <header class="page-head"><h1>홈</h1>${monthSelect('m-home', months, S.ui.month)}</header>
   <section class="kpis">
@@ -1018,7 +1216,8 @@ function viewHome(main, months) {
     <div class="kpi"><div class="k-label">저축 (수입 − 지출)</div><div class="k-val ${cur.saving < 0 ? 'neg' : ''}">${won(cur.saving)}</div>${delta(cur.saving, prev?.saving)}</div>
     <div class="kpi"><div class="k-label">저축률</div><div class="k-val ${cur.savingRate < 10 ? 'warn' : ''}">${pct(cur.savingRate)}</div>${delta(cur.savingRate, prev?.savingRate, { isPct: true })}</div>
   </section>
-  ${nonIncome ? `<p class="note">이번 달 '소득 아님'으로 표시한 입금 ${won(nonIncome)}은 수입에서 뺐습니다.</p>` : ''}
+  <p class="note">저축 구성: 저축·투자 계좌 납입 <b>${won(saved)}</b> / 기타 잔여 저축 <b>${won(cur.saving - saved)}</b> (납입액은 저축에 포함된 금액이며 따로 더하지 않음)${nonIncome ? ` · '소득 아님'으로 표시한 입금 ${won(nonIncome)}은 수입에서 뺐습니다` : ''}</p>
+  ${valCard}
   <section class="card">
     <h2>월별 수입·지출</h2>
     ${barChart({ labels: flow.map((r) => `${+r.month.slice(5)}월`), series: [{ name: '수입', values: flow.map((r) => r.income), color: 'var(--c-income)' }, { name: '지출', values: flow.map((r) => r.expense), color: 'var(--c-expense)' }] })}
@@ -1031,7 +1230,8 @@ function viewHome(main, months) {
     </section>
     <section class="card">
       <h2>${monthLabel(S.ui.month)} 수입 구성</h2>
-      ${inc.length ? hbars(inc) : '<p class="muted">수입 내역이 없습니다.</p>'}
+      ${inc.length ? `<div id="inc-bars">${hbars(inc, { active: S.ui.incCat })}</div><p class="muted small">분류를 누르면 소분류가 보입니다.</p>` : '<p class="muted">수입 내역이 없습니다.</p>'}
+      ${S.ui.incCat ? `<h3 class="mt">${esc(S.ui.incCat)} · 소분류</h3>${hbars(incSubs)}` : ''}
       <h2 class="mt">${monthLabel(S.ui.month)} 지출 상위 분류</h2>
       ${hbars(spendingByCategory(S.store.transactions, S.ui.month).slice(0, 5))}
       <button class="link" id="go-spend">소비 화면에서 자세히 보기 →</button>
@@ -1039,6 +1239,8 @@ function viewHome(main, months) {
   </div>`;
   $('#m-home').onchange = (e) => { S.ui.month = e.target.value; renderApp(); };
   $('#go-spend').onclick = () => { S.view = 'spend'; S.ui.spendMonth = S.ui.month; S.ui.cat = null; renderApp(); };
+  if ($('#go-asset')) $('#go-asset').onclick = () => { S.view = 'asset'; renderApp(); };
+  if ($('#inc-bars')) $('#inc-bars').onclick = (e) => { const b = e.target.closest('.hbar'); if (b) { S.ui.incCat = S.ui.incCat === b.dataset.name ? null : b.dataset.name; renderApp(); } };
 }
 
 // ───────── 소비 ─────────
@@ -1070,6 +1272,129 @@ function viewSpend(main, months) {
   </div>`;
   $('#m-spend').onchange = (e) => { S.ui.spendMonth = e.target.value; renderApp(); };
   main.querySelector('.hbars').onclick = (e) => { const b = e.target.closest('.hbar'); if (b) { S.ui.cat = b.dataset.name; renderApp(); } };
+}
+
+// ───────── 자산 (평가액 시트 기준) ─────────
+function noValuations(main, title) {
+  main.innerHTML = `<header class="page-head"><h1>${title}</h1></header>
+  <section class="card"><h2>자산현황(평가액) 데이터가 없습니다</h2>
+  <p class="muted">구글시트 <b>자산현황</b>을 <b>파일 → 다운로드 → Microsoft Excel(.xlsx)</b>로 받은 뒤, 설정 화면의 <b>자산현황 시트 불러오기</b>에 올리세요. A=구분, B=계좌, C=기준원금, D열부터 평가일인 형식을 읽습니다.</p>
+  <button class="primary" id="go-data">설정으로 가기</button></section>`;
+  $('#go-data').onclick = () => { S.view = 'data'; renderApp(); };
+}
+function signedBars(items) {
+  const max = Math.max(1, ...items.map((i) => Math.abs(i.value || 0)));
+  return `<div class="sbars">${items.map((i) => `<div class="sbar"><span class="sb-name">${esc(i.name)}</span><span class="sb-track"><span class="sb-mid"></span>${i.value == null ? '' : `<span class="sb-fill ${i.value < 0 ? 'neg' : 'pos'}" style="${i.value < 0 ? 'right:50%' : 'left:50%'};width:${(Math.abs(i.value) / max) * 50}%"></span>`}</span><span class="sb-val ${i.value < 0 ? 'neg' : ''}">${i.value == null ? '계산 불가' : `${i.value > 0 ? '+' : ''}${i.value.toFixed(2)}%`}</span></div>`).join('')}</div>`;
+}
+function valDateSelect(id, dates) {
+  if (!S.ui.valDate || !dates.includes(S.ui.valDate)) S.ui.valDate = dates.at(-1);
+  return `<select id="${id}">${[...dates].reverse().map((d) => `<option ${d === S.ui.valDate ? 'selected' : ''}>${d}</option>`).join('')}</select>`;
+}
+function viewAsset(main) {
+  const sums = valuationSummary(S.store.valuations);
+  if (!sums.length) return noValuations(main, '자산');
+  const dates = sums.map((s) => s.date);
+  const sel = valDateSelect('val-date', dates);
+  const s = sums.find((x) => x.date === S.ui.valDate);
+  const tag = (r) => (r.detail ? `<span class="pill">세부 · ${esc(r.parent)}에 포함</span>` : isDebtRecord(r) ? '<span class="pill neg">부채</span>' : assetGroup(r) ? `<span class="pill on">${assetGroup(r)}</span>` : '<span class="pill">합계 제외</span>');
+  main.innerHTML = `
+  <header class="page-head"><h1>자산</h1>${sel}</header>
+  <p class="muted">자산현황 시트의 평가일별 평가액입니다. 평가액 변화에는 새로 넣은 돈도 포함되므로, 수익은 <b>투자</b> 화면에서 확인하세요.</p>
+  <section class="kpis">
+    ${ASSET_GROUPS.map((k) => `<div class="kpi"><div class="k-label">${k} 평가액</div><div class="k-val">${won(s.groups[k])}</div></div>`).join('')}
+    <div class="kpi"><div class="k-label">합산 평가액</div><div class="k-val">${won(s.total)}</div></div>
+  </section>
+  <div class="grid2">
+    <section class="card">
+      <h2>${dates.length > 1 ? '자산군별 평가액 변화' : `자산군 구성 · ${s.date}`}</h2>
+      ${dates.length > 1 ? barChart({ labels: dates, series: ASSET_GROUPS.map((k, i) => ({ name: k, values: sums.map((x) => x.groups[k]), color: ['var(--c-accent)', 'var(--c-income)', 'var(--warn)'][i] })) }) : hbars(ASSET_GROUPS.map((k) => ({ name: k, amount: s.groups[k] })))}
+      ${dates.length < 2 ? '<p class="muted small">평가일이 하나라 추이는 아직 없습니다. 시트에 평가일 열을 추가해 다시 불러오면 변화가 그려집니다.</p>' : ''}
+      <h2 class="mt">평가일별 자산군 비교</h2>
+      <div class="scroll"><table class="tbl num"><thead><tr><th>평가일</th>${ASSET_GROUPS.map((k) => `<th>${k}</th>`).join('')}<th>합계</th></tr></thead>
+      <tbody>${[...sums].reverse().map((x) => `<tr class="${x.date === s.date ? 'sel' : ''}"><td>${x.date}</td>${ASSET_GROUPS.map((k) => `<td>${won(x.groups[k])}</td>`).join('')}<td>${won(x.total)}</td></tr>`).join('')}</tbody></table></div>
+    </section>
+    <section class="card">
+      <h2>부동산 평가액에서 확인된 부채 차감 (참고)</h2>
+      <table class="tbl num"><tbody>
+        <tr><td>부동산 평가액</td><td>${won(s.groups.부동산)}</td></tr>
+        <tr><td>시트상 부채 합계 (대출·보증금)</td><td class="neg">${won(s.debt)}</td></tr>
+        <tr class="sel"><td><b>부동산 평가액 − 확인된 부채</b></td><td><b>${won(s.groups.부동산 + s.debt)}</b></td></tr>
+      </tbody></table>
+      <p class="muted small">현금·적금 등 시트에 없는 자산과 부채가 빠져 있어 전체 순자산은 아닙니다.</p>
+      ${s.details.length ? `<p class="note">세부 내역 ${s.details.length}건(${esc([...new Set(s.details.map((r) => r.parent))].join(', '))})은 상위 계좌 금액에 이미 들어 있어 합산하지 않았습니다. 기존 대시보드는 이 중 ISA를 주식에 한 번 더 더해 표시했습니다.</p>` : ''}
+    </section>
+  </div>
+  <section class="card flush">
+    <div class="pad"><h2>전체 항목 · ${s.date}</h2></div>
+    <div class="scroll"><table class="tbl"><thead><tr><th>구분</th><th>계좌</th><th class="r">기준원금</th><th class="r">평가액</th><th>반영</th></tr></thead>
+    <tbody>${s.rows.map((r) => `<tr class="${r.detail ? 'sub' : ''}"><td>${esc(r.detail ? `└ ${r.parent}` : r.category)}</td><td>${esc(r.account)}</td><td class="r nowrap">${r.baseline == null ? '-' : won(r.baseline)}</td><td class="r nowrap ${r.amount < 0 ? 'neg' : ''}">${won(r.amount)}</td><td>${tag(r)}</td></tr>`).join('')}</tbody></table></div>
+  </section>`;
+  $('#val-date').onchange = (e) => { S.ui.valDate = e.target.value; renderApp(); };
+}
+
+// ───────── 투자 (원금 대비 평가액·수익률, 투자 흐름) ─────────
+function viewInvest(main, months) {
+  const st = S.store;
+  const flowMonth = S.ui.flowMonth && months.includes(S.ui.flowMonth) ? S.ui.flowMonth : months.at(-1);
+  S.ui.flowMonth = flowMonth;
+  const kw = st.settings.investKeywords;
+  const monthTotals = months.map((m) => investmentTransfers(st.transactions, m, kw).reduce((s, t) => s + t.amount, 0));
+  const flowRows = investmentTransfers(st.transactions, flowMonth, kw);
+  const flowTotal = flowRows.reduce((s, t) => s + t.amount, 0);
+  const saved = savingsByMonth(st.transactions, st.settings.savingsKeywords)[flowMonth] || 0;
+  const byDest = {};
+  flowRows.forEach((t) => { byDest[t.category] = (byDest[t.category] || 0) + t.amount; });
+  const flowHtml = `
+  <section class="card">
+    <h2>투자 흐름 · 월별 증권·연금·가상자산 이체</h2>
+    ${barChart({ labels: months.map((m) => `${+m.slice(5)}월`), series: [{ name: '투자 이체', values: monthTotals, color: 'var(--c-accent)' }], height: 200 })}
+    <div class="row between mt"><h3>${monthLabel(flowMonth)} 투자 이체</h3>${monthSelect('flow-month', months, flowMonth)}</div>
+    <div class="kpis two"><div class="kpi"><div class="k-label">추정 투자·연금 계좌 이체</div><div class="k-val">${won(flowTotal)}</div></div><div class="kpi"><div class="k-label">지정 저축·투자 계좌 납입</div><div class="k-val">${won(saved)}</div></div></div>
+    ${Object.keys(byDest).length ? hbars(Object.entries(byDest).map(([name, amount]) => ({ name, amount })).sort((x, y) => y.amount - x.amount)) : ''}
+    <div class="scroll"><table class="tbl"><thead><tr><th>날짜</th><th>출발 계좌</th><th>대상·분류</th><th>내용</th><th class="r">금액</th></tr></thead>
+    <tbody>${flowRows.map((t) => `<tr><td class="nowrap">${t.date.slice(0, 10)}</td><td>${esc(t.asset)}</td><td>${esc(t.category)}</td><td>${esc(t.description)}</td><td class="r nowrap">${won(t.amount)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">이 달에는 없습니다.</td></tr>'}</tbody></table></div>
+    <p class="muted small">계좌·분류·내용에 증권, 주식, ISA, 연금, 가상자산 관련 문구가 있는 이체를 추정해 모았습니다. 기준 문구는 설정에서 바꿀 수 있습니다.</p>
+  </section>`;
+  if (!st.valuations.length) {
+    main.innerHTML = `<header class="page-head"><h1>투자</h1></header>
+    <section class="card"><h2>원금 대비 평가액·수익률</h2><p class="muted">자산현황(평가액) 시트를 불러오면 계좌별 원금, 평가액, 수익률이 계산됩니다.</p><button id="go-data2">설정으로 가기</button></section>${flowHtml}`;
+    $('#go-data2').onclick = () => { S.view = 'data'; renderApp(); };
+  } else {
+    const perf = performance(st.valuations, st.transactions);
+    const dates = [...new Set(perf.rows.map((r) => r.date))].sort();
+    const sel = valDateSelect('inv-date', dates);
+    const chosen = perf.rows.filter((r) => r.date === S.ui.valDate);
+    const top = chosen.filter((r) => !r.detail);
+    const stats = ASSET_GROUPS.map((g) => {
+      const all = top.filter((r) => r.group === g), ok = all.filter((r) => r.principal > 0);
+      const p = ok.reduce((s, r) => s + r.principal, 0), v = ok.reduce((s, r) => s + r.valuation, 0);
+      return { g, p, v, gain: v - p, pct: p ? (v / p - 1) * 100 : null, missing: all.length - ok.length, n: ok.length };
+    });
+    const tot = stats.reduce((o, x) => ({ p: o.p + x.p, v: o.v + x.v }), { p: 0, v: 0 });
+    const missing = top.filter((r) => r.principal == null).map((r) => r.account);
+    main.innerHTML = `
+    <header class="page-head"><h1>투자</h1>${sel}</header>
+    <p class="muted">시트의 기준원금(첫 평가일 기준)에 그 뒤 가계부 순납입액을 더해 원금을 계산합니다. 수익률은 (평가액 ÷ 원금 − 1)인 누적 수익률입니다.</p>
+    <section class="kpis">
+      ${stats.map((x) => `<div class="kpi"><div class="k-label">${x.g}</div><div class="k-val ${x.gain < 0 ? 'neg' : ''}">${x.pct == null ? '계산 불가' : `${x.pct > 0 ? '+' : ''}${x.pct.toFixed(2)}%`}</div><div class="delta">원금 ${man(x.p)} → 평가 ${man(x.v)} · 손익 ${x.gain >= 0 ? '+' : ''}${man(x.gain)}${x.missing ? ` · 원금 미확인 ${x.missing}개 제외` : ''}</div></div>`).join('')}
+      <div class="kpi"><div class="k-label">합계 (참고)</div><div class="k-val">${tot.p ? `${tot.v >= tot.p ? '+' : ''}${((tot.v / tot.p - 1) * 100).toFixed(2)}%` : '-'}</div><div class="delta">원금 ${man(tot.p)} → 평가 ${man(tot.v)}</div></div>
+    </section>
+    ${missing.length ? `<p class="note warn">원금 미확인: ${esc(missing.join(', '))} — 합계에서 뺐습니다.</p>` : ''}
+    ${perf.ambiguous.length ? `<p class="note">투자 계좌에서 나간 방향을 확정할 수 없는 이체 ${perf.ambiguous.length}건은 원금에서 자동으로 빼지 않았습니다. 수익률은 잠정치입니다.</p>` : ''}
+    <div class="grid2">
+      <section class="card"><h2>자산군별 누적 수익률</h2>${signedBars(stats.map((x) => ({ name: x.g, value: x.pct })))}<p class="muted small">부동산은 취득세·보유비용·매각비용을 반영하지 않습니다.</p></section>
+      <section class="card"><h2>계좌별 수익률</h2>${signedBars(chosen.filter((r) => r.returnPct != null).map((r) => ({ name: r.detail ? `${r.parent} ${r.account}` : r.account, value: r.returnPct })))}</section>
+    </div>
+    <section class="card flush">
+      <div class="pad"><h2>계좌별 원금 · 평가액 · 수익률 · ${S.ui.valDate}</h2></div>
+      <div class="scroll"><table class="tbl"><thead><tr><th>구분</th><th>계좌</th><th class="r">원금</th><th class="r">평가액</th><th class="r">평가손익</th><th class="r">수익률</th><th class="r">연환산(XIRR)</th><th>원금 상태</th></tr></thead>
+      <tbody>${chosen.map((r) => `<tr class="${r.detail ? 'sub' : ''}"><td>${esc(r.detail ? `└ ${r.parent}` : r.category)}</td><td>${esc(r.account)}</td><td class="r nowrap">${r.principal == null ? '미확인' : won(r.principal)}</td><td class="r nowrap">${won(r.valuation)}</td><td class="r nowrap ${r.gain < 0 ? 'neg' : ''}">${r.gain == null ? '-' : won(r.gain)}</td><td class="r nowrap ${r.returnPct < 0 ? 'neg' : ''}">${r.returnPct == null ? '-' : pct(r.returnPct)}</td><td class="r nowrap">${r.xirr == null ? '-' : pct(r.xirr)}</td><td>${esc(r.status)}</td></tr>`).join('')}</tbody></table></div>
+      <p class="muted small pad">연환산 수익률(XIRR)은 기준일 이후 평가일이 쌓여야 계산됩니다. 세부 계좌(└)는 상위 계좌에 포함되어 합계에 더하지 않습니다.</p>
+    </section>
+    ${flowHtml}`;
+    $('#inv-date').onchange = (e) => { S.ui.valDate = e.target.value; renderApp(); };
+  }
+  $('#flow-month').onchange = (e) => { S.ui.flowMonth = e.target.value; renderApp(); };
 }
 
 // ───────── 거래 ─────────
@@ -1210,6 +1535,15 @@ function viewData(main) {
       <div class="row"><button class="primary" id="imp-ok" ${p.plan.incomingCount ? '' : 'disabled'}>저장</button><button class="ghost" id="imp-cancel">취소</button></div>` : ''}
     </div>` : ''}
   </section>
+  <section class="card ${Sync.viewOnly() ? 'hidden' : ''}">
+    <h2>자산현황(평가액) 시트 불러오기</h2>
+    <p class="muted">구글시트 자산현황을 <b>파일 → 다운로드 → Microsoft Excel(.xlsx)</b>로 받아 올리세요. A=구분, B=계좌, C=기준원금, D열부터 평가일인 탭(예: 평가액)을 읽습니다. 같은 평가일은 새 값으로 바뀝니다.</p>
+    <div class="row"><label class="btn">엑셀 선택<input type="file" id="val-file" accept=".xlsx" hidden></label>
+      ${S.pendingVal ? `<select id="val-sheet">${S.pendingVal.sheetNames.map((n) => `<option ${n === S.pendingVal.sheet ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>` : ''}</div>
+    ${S.pendingVal ? (S.pendingVal.ok ? `<ul class="plan"><li>탭 <b>${esc(S.pendingVal.sheet)}</b> · 평가일 ${esc(S.pendingVal.dates.join(', '))}</li><li>${S.pendingVal.records.length}행 (세부 내역 ${S.pendingVal.records.filter((r) => r.detail).length}행 포함)</li></ul>
+      <div class="row"><button class="primary" id="val-ok">저장</button><button class="ghost" id="val-cancel">취소</button></div>` : `<p class="neg">${esc(S.pendingVal.error)} 다른 탭을 골라 보세요.</p>`) : ''}
+    ${st.valuations.length ? `<p class="muted small">보관 중: 평가일 ${esc([...new Set(st.valuations.map((v) => v.date))].sort().join(', '))} · ${st.valuations.length}행</p>` : ''}
+  </section>
   <div class="grid2">
     <section class="card">
       <h2>데이터 점검</h2>
@@ -1229,6 +1563,12 @@ function viewData(main) {
       <p class="muted">백업 파일은 지금 PIN으로 암호화됩니다. 복원할 때 백업한 시점의 PIN이 필요합니다.</p>
       <div class="row"><button id="bk-out">백업 파일 내려받기</button><label class="btn">백업 파일로 복원<input type="file" id="bk-in" accept=".json" hidden></label></div>
       <form id="bk-pin" class="hidden inline-form"><label>백업 파일의 PIN<input name="pin" type="password" inputmode="numeric" required></label><button class="primary">복원</button></form>
+      <h2 class="mt">분석 기준 문구</h2>
+      <form id="kw-form" class="kw">
+        <label>저축·투자 계좌 (이체 목적지에 이 문구가 있으면 저축 납입으로 봄)<input name="sv" value="${esc(st.settings.savingsKeywords.join(', '))}"></label>
+        <label>투자 이체 (계좌·분류·내용에 이 문구가 있으면 투자 흐름에 표시)<input name="iv" value="${esc(st.settings.investKeywords.join(', '))}"></label>
+        <button>저장</button>
+      </form>
       <h2 class="mt">PIN 변경</h2>
       <form id="pin-change" class="inline-form">
         <label>새 PIN<input name="pin" type="password" inputmode="numeric" pattern="\\d{4,8}" required autocomplete="new-password"></label>
@@ -1242,6 +1582,29 @@ function viewData(main) {
   </div>`;
 
   bindDriveCard();
+  const loadVal = async (buf, sheet) => {
+    const r = await readXlsxRows(buf, sheet ?? '평가액');
+    const p = parseValuationSheet(r.rows);
+    S.pendingVal = { buf, sheet: r.sheetName, sheetNames: r.sheetNames, ...p };
+    renderApp();
+  };
+  $('#val-file').onchange = async (e) => { try { await loadVal(await e.target.files[0].arrayBuffer()); } catch (err) { toast(err.message || '읽기 실패', 'error'); } };
+  if ($('#val-sheet')) $('#val-sheet').onchange = (e) => loadVal(S.pendingVal.buf, e.target.value);
+  if ($('#val-cancel')) $('#val-cancel').onclick = () => { S.pendingVal = null; renderApp(); };
+  if ($('#val-ok')) $('#val-ok').onclick = async () => {
+    const p = S.pendingVal, ds = new Set(p.dates);
+    st.valuations = [...st.valuations.filter((v) => !ds.has(v.date)), ...p.records].sort((x, y) => x.date.localeCompare(y.date));
+    st.valuationImports.push({ at: new Date().toISOString(), sheet: p.sheet, dates: p.dates, count: p.records.length });
+    S.pendingVal = null; await persist();
+    toast(`평가일 ${p.dates.length}개, ${p.records.length}행을 저장했습니다.`, 'ok');
+    S.view = 'asset'; renderApp();
+  };
+  $('#kw-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const split = (s) => s.split(',').map((x) => x.trim()).filter(Boolean);
+    st.settings.savingsKeywords = split(e.target.sv.value); st.settings.investKeywords = split(e.target.iv.value);
+    await persist(); toast('분석 기준을 저장했습니다.', 'ok');
+  };
   const handle = async (files) => {
     if (!files.length) return;
     const parsed = await parseFiles([...files]);
@@ -1286,7 +1649,7 @@ function viewData(main) {
       const data = await decryptJson(await deriveKey(e.target.pin.value, unb64(pendingBackup.vault.salt)), pendingBackup.vault);
       if (!confirm(`현재 데이터(거래 ${st.transactions.length}건)를 백업 내용(거래 ${data.transactions.length}건)으로 바꿉니다. 계속할까요?`)) return;
       data.meta.owner = st.meta.owner;
-      S.store = data; await persist();
+      S.store = ensureStore(data); await persist();
       toast('백업에서 복원했습니다.', 'ok'); renderApp();
     } catch { toast('PIN이 맞지 않거나 파일이 손상되었습니다.', 'error'); }
   };
