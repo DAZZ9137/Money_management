@@ -110,6 +110,15 @@ const Drive = {
       (f) => /\.zip$/i.test(f.name) && (/\d{4}-\d{2}-\d{2}.*\d{4}-\d{2}-\d{2}/.test(f.name) || f.name.includes('뱅크샐러드')));
     return list[0] || null;
   },
+  /** (읽기 권한) 증권사 거래내역 PDF: 셀프자산관리 폴더와 편한가계부 백업·뱅샐 ZIP이 있는 폴더의 PDF만 찾는다(드라이브 전체 PDF는 보지 않음) */
+  async brokerPdfs() {
+    const parents = new Set();
+    try { parents.add(await this.ensureFolder()); } catch { /* 폴더 확인 실패는 무시 */ }
+    for (const f of [await this.latestMoneyManagerBackup().catch(() => null), await this.latestBanksalad().catch(() => null)]) for (const p of f?.parents || []) parents.add(p);
+    if (!parents.size) return [];
+    const q = `mimeType='application/pdf' and (${[...parents].map((p) => `'${p}' in parents`).join(' or ')})`;
+    return this.search(q);
+  },
   async bytes(id) { return (await this.api(`${API}/files/${id}?alt=media`)).arrayBuffer(); },
   async email() { return (await (await this.api(`${API}/about?fields=user(emailAddress)`)).json()).user?.emailAddress || ''; },
   async meta(id) { return (await this.api(`${API}/files/${id}?fields=id,modifiedTime,trashed`)).json(); },

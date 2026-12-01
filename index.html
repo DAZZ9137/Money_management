@@ -420,6 +420,12 @@ textarea { width: 100%; border: 1px solid var(--line); background: var(--panel);
 .lock-theme { position: fixed; top: 14px; right: 14px; }
 .theme-seg button { min-width: 64px; }
 
+/* 증권사 실적 */
+.mb-s { margin-bottom: 10px; }
+.row.wrap { flex-wrap: wrap; gap: 8px; align-items: center; }
+.tbl.num td.l, .tbl.num th.l { text-align: left; }
+.tbl tr.total td { font-weight: 700; border-top: 2px solid var(--line); }
+
 </style>
 </head>
 <body class="locked">
@@ -1555,6 +1561,518 @@ function parseMoneyManagerBackup(buffer, fileName = '') {
   return { ok: true, transactions: out, skipped, adjust, future, sheetName: '편한가계부 백업' };
 }
 
+// 증권사 거래내역 PDF: 텍스트 줄 복원 → 양식 판별(키움 2종·미래에셋) → 표준 거래 → 분류·실현손익·월별 집계
+// 원본 PDF와 상대 계좌번호·고객명은 보관하지 않는다. 계좌는 앞 2자리·뒤 4자리만 남긴 키로 구분한다.
+
+// ───────── PDF → 줄(토큰·좌표) ─────────
+const isHangul = (ch) => /[\u1100-\u11FF\u3130-\u318F\uAC00-\uD7AF]/.test(ch);
+/** 여러 단어가 한 덩어리로 나온 텍스트 조각을 단어로 나누고 글자 폭(한글 2, 그 외 1)으로 좌표를 나눠 갖는다 */
+function splitItem(s, x0, x1) {
+  const parts = s.split(/(\s+)/).filter((p) => p !== '');
+  const w = (p) => [...p].reduce((n, ch) => n + (isHangul(ch) ? 2 : 1), 0);
+  const total = parts.reduce((n, p) => n + w(p), 0) || 1;
+  const unit = (x1 - x0) / total;
+  const out = [];
+  let x = x0;
+  for (const p of parts) {
+    const nx = x + w(p) * unit;
+    if (p.trim()) out.push({ s: p, x0: x, x1: nx });
+    x = nx;
+  }
+  return out;
+}
+/** PDF 한 페이지의 텍스트 조각들 → y 순서의 줄 목록 */
+function linesFromItems(items) {
+  // 1) 같은 줄에서 거의 붙어 있는 조각(글자 단위로 쪼개 출력하는 PDF)은 한 덩어리로 합친다
+  const raw = items.filter((it) => it.s && it.s.trim()).sort((a, b) => a.y - b.y || a.x0 - b.x0);
+  const merged = [];
+  for (const it of raw) {
+    const p = merged.at(-1);
+    if (p && Math.abs(p.y - it.y) < 2.5 && it.x0 - p.x1 < 1.2 && it.x0 >= p.x0) { p.s += (it.x0 - p.x1 > 0.6 ? ' ' : '') + it.s; p.x1 = Math.max(p.x1, it.x1); }
+    else merged.push({ ...it });
+  }
+  // 2) 여러 단어가 든 덩어리는 단어로 나눈다
+  const toks = [];
+  for (const it of merged) toks.push(...splitItem(it.s, it.x0, it.x1).map((t) => ({ ...t, y: it.y })));
+  toks.sort((a, b) => a.y - b.y || a.x0 - b.x0);
+  const lines = [];
+  for (const t of toks) {
+    const l = lines.at(-1);
+    if (l && Math.abs(l.y - t.y) < 2.5) l.toks.push(t);
+    else lines.push({ y: t.y, toks: [t] });
+  }
+  for (const l of lines) { l.toks.sort((a, b) => a.x0 - b.x0); l.text = l.toks.map((t) => t.s).join(' '); }
+  return lines;
+}
+/** pdf.js로 PDF를 읽어 페이지별 줄 목록을 만든다. 비밀번호가 필요하거나 틀리면 code 'password' */
+async function pdfToLines(buffer, { password, pdfjs, onProgress } = {}) {
+  let doc;
+  try {
+    doc = await pdfjs.getDocument({ data: new Uint8Array(buffer.slice ? buffer.slice(0) : buffer), password: password || undefined, verbosity: 0, isEvalSupported: false }).promise;
+  } catch (e) {
+    if (e?.name === 'PasswordException') throw Object.assign(new Error(e.code === 2 ? 'PDF 비밀번호가 맞지 않습니다.' : 'PDF 비밀번호가 필요합니다.'), { code: 'password', wrong: e.code === 2 });
+    throw new Error(`PDF를 열지 못했습니다: ${e?.message || e}`);
+  }
+  const pages = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    const page = await doc.getPage(i);
+    const vp = page.getViewport({ scale: 1 });
+    const tc = await page.getTextContent();
+    const items = [];
+    for (const t of tc.items) {
+      if (!t.str || !t.str.trim()) continue;
+      const m = pdfjs.Util.transform(vp.transform, t.transform);
+      items.push({ s: t.str, x0: m[4], x1: m[4] + t.width, y: m[5] });
+    }
+    pages.push(linesFromItems(items));
+    page.cleanup?.();
+    if (onProgress && (i % 20 === 0 || i === doc.numPages)) onProgress(i, doc.numPages);
+  }
+  await doc.destroy?.();
+  return pages;
+}
+
+// ───────── 공통 도구 ─────────
+const NUM = /^-?[\d,]+(?:\.\d+)?$/;
+const isNum = (s) => NUM.test(s);
+const toNum = (s) => (s == null || s === '' ? 0 : Number(String(s).replace(/,/g, '')) || 0);
+const ymd = (s) => s.replace(/[./]/g, '-').replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+/** 계좌 키: 앞 2자리 + 뒤 4자리 (가려진 계좌번호와 원래 번호가 같은 키가 된다) */
+function maskAccount(raw) {
+  const c = String(raw || '').replace(/[^0-9*]/g, '');
+  if (c.length < 6) return c || '?';
+  return `${c.slice(0, 2)}…${c.slice(-4)}`;
+}
+/** 종목명 정규화: 키움(종목명만)·미래에셋(보통주 접미사) 이름을 같은 키로 */
+const normName = (s) => String(s || '').replace(/\s+/g, '').replace(/보통주$|\(보통주\)$/, '').replace(/^삼성KODEX/, 'KODEX').toUpperCase();
+function fnv(str) { let h = 0x811c9dc5; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36); }
+const BANKISH = /은행|뱅크|금고|우체국|농협|수협|신협|카카오|토스|케이뱅크|BANK/i;
+const BROKERISH = /증권|투자증권|금융투자|SECURITIES/i;
+
+const BROKERS = { kiwoom: '키움증권', mirae: '미래에셋증권' };
+const FORMATS = { kiwoomA: '키움 종합 거래내역 조회', kiwoomB: '키움 잔고 및 거래 명세서', mirae: '미래에셋 거래내역서' };
+
+/** 1쪽 텍스트로 양식 판별 */
+function detectFormat(pages) {
+  const head = (pages[0] || []).slice(0, 40).map((l) => l.text).join('\n') + '\n' + (pages[1] || []).slice(0, 15).map((l) => l.text).join('\n');
+  if (/잔고\s*및\s*거래\s*명세서/.test(head)) return 'kiwoomB';
+  if (/종합\s*거래내역\s*조회/.test(head)) return 'kiwoomA';
+  if (/거래내역서/.test(head) && /(미래에셋|계좌유형|CMARP)/.test(head)) return 'mirae';
+  return null;
+}
+
+// ───────── 거래 분류 ─────────
+/**
+ * t(유형): BUY·SELL 매매 / SETTLE 결제 기록(중복, 집계 제외) / SWEEP 원화대용(내부, 제외)
+ * IN·OUT 입출금(ext 외부·int 내부 이동은 scope) / DIV 배당 / INT 이자 / TAX 세금 출금 / FX 환전
+ * IPO_PAY·IPO_REF·IPO_FEE·IPO_IN 공모 / CORP_IN·CORP_OUT 액면병합 등 수량 변동 / OTHER
+ */
+function classify(kind, { cp = '', cpOwn = false, broker } = {}) {
+  const k = String(kind || '').replace(/\s+/g, '');
+  if (/원화대용/.test(k)) return { t: 'SWEEP' };
+  if (/^주식매수출금$|^주식매도입금$/.test(k)) return { t: 'SETTLE' };
+  if (/^주식매수입고$/.test(k)) return { t: 'BUY' };
+  if (/^주식매도출고$/.test(k)) return { t: 'SELL' };
+  if (/환전|외화매수|외화매도/.test(k) && !/주식/.test(k)) return { t: 'FX' };
+  if (/공모.*(불입|청약대금)|청약.*대금출금/.test(k)) return { t: 'IPO_PAY' };
+  if (/환불/.test(k)) return { t: 'IPO_REF' };
+  if (/청약수수료/.test(k)) return { t: 'IPO_FEE' };
+  if (/공모주입고/.test(k)) return { t: 'IPO_IN' };
+  if (/병합|분할|무상|권리/.test(k) && /입고/.test(k)) return { t: 'CORP_IN' };
+  if (/병합|분할|감자|권리/.test(k) && /출고/.test(k)) return { t: 'CORP_OUT' };
+  if (/배당/.test(k)) return { t: 'DIV' };
+  if (/이용료|이자/.test(k) && /입금/.test(k) && !/세금/.test(k)) return { t: 'INT' };
+  if (/세금/.test(k) && /출금/.test(k)) return { t: 'TAX' };
+  if (/(매수)$/.test(k) && !/외화/.test(k)) return { t: 'BUY' };
+  if (/(매도)$/.test(k) && !/외화/.test(k)) return { t: 'SELL' };
+  if (/소액이체인증/.test(k)) return { t: 'OTHER' };
+  const isIn = /입금$|입금\(|대체입금|이체입금/.test(k) || /입금/.test(k);
+  const isOut = /출금|송금/.test(k);
+  if (isIn || isOut) {
+    let scope = 'ext', why = '';
+    if (/계좌대체/.test(k)) { scope = 'int'; why = '같은 증권사 본인 계좌'; }
+    else if (cp && BROKERISH.test(cp)) { scope = cpOwn ? 'int' : 'ext'; why = cpOwn ? `${cp} 본인 계좌` : `${cp}`; }
+    else if (cp && BANKISH.test(cp)) { scope = 'ext'; why = `${cp}${cpOwn ? ' 본인 계좌' : ''}`; }
+    else if (!cp) { scope = 'ext'; why = '출처 정보 없음(외부로 가정)'; }
+    else why = cp;
+    return { t: isOut && !isIn ? 'OUT' : 'IN', scope, why, guess: !cp };
+  }
+  return { t: 'OTHER' };
+}
+
+// ───────── 양식별 파서 ─────────
+/** 결과: { format, broker, acct, holder?, from, to, rows[], holdings?, cash?, notes[] } */
+function parseBrokerPdf(pages) {
+  const format = detectFormat(pages);
+  if (!format) {
+    const sample = (pages[0] || []).slice(0, 8).map((l) => l.text).join(' / ');
+    throw Object.assign(new Error('지원하지 않는 증권사 PDF 양식입니다.'), { code: 'format', sample });
+  }
+  const r = format === 'kiwoomB' ? parseKiwoomB(pages) : format === 'kiwoomA' ? parseKiwoomA(pages) : parseMirae(pages);
+  r.format = format;
+  r.acctKey = `${r.broker}:${r.acct}`;
+  r.rows.forEach((x, i) => {
+    x.seq = i;
+    x.acct = r.acctKey;
+    const c = classify(x.k, { cp: x.cp, cpOwn: x.cpOwn, broker: r.broker });
+    Object.assign(x, c);
+    x.id = fnv(`${r.acctKey}|${x.d}|${x.k}|${x.n || ''}|${x.q}|${x.a}|${x.fa || 0}|${x.bal ?? ''}|${i}`);
+  });
+  r.check = checkFile(r);
+  return r;
+}
+
+function periodFrom(text) {
+  const m = /(\d{4}[./]?\d{2}[./]?\d{2})\s*~\s*(\d{4}[./]?\d{2}[./]?\d{2})/.exec(text);
+  return m ? { from: ymd(m[1]), to: ymd(m[2]) } : {};
+}
+
+/** 키움 잔고 및 거래 명세서 (2줄 1건, 예수금·보유 종목 섹션 포함) */
+function parseKiwoomB(pages) {
+  const rows = [], holdings = [], fx = [];
+  let acct = '', period = {}, cash = null, section = '', holdTotal = null;
+  for (const page of pages) {
+    for (let i = 0; i < page.length; i++) {
+      const L = page[i], t = L.text;
+      if (!acct) { const m = /계좌번호\s*:?\s*([0-9*]{2,}[-0-9*]+)/.exec(t); if (m) acct = maskAccount(m[1]); }
+      if (!period.from) { const p = periodFrom(t); if (p.from) period = p; }
+      if (/^■/.test(t)) { section = t.replace(/^■\s*/, '').split(/\s{2,}|※/)[0].trim(); continue; }
+      if (section.startsWith('예수금 현황') && cash == null) { const m = /^예수금\s+(-?[\d,]+)/.exec(t); if (m) cash = toNum(m[1]); }
+      if (section.startsWith('외화 예수금')) { const m = /^([A-Z]{3})\s+(-?[\d,.]+)\s+(-?[\d,.]+)\s+([\d,.]+)\s+(-?[\d,]+)$/.exec(t); if (m) fx.push({ cur: m[1], amount: toNum(m[2]), rate: toNum(m[4]), krw: toNum(m[5]) }); }
+      if (section.startsWith('유가증권 잔고')) {
+        if (/^평가금액합계/.test(t)) { holdTotal = toNum(t.split(/\s+/).pop()); continue; }
+        const tk = t.split(/\s+/);
+        if (tk.length >= 4 && /상장|코스닥|코넥스|미국|해외|ETF|ETN|수익증권|채권|K-OTC|홍콩|일본|중국|베트남|ELS|RP/.test(tk[0]) && isNum(tk.at(-1))) {
+          const firstNum = tk.findIndex((x, j) => j > 0 && isNum(x));
+          if (firstNum > 1) holdings.push({ market: tk[0], name: tk.slice(1, firstNum).join(' '), qty: toNum(tk[firstNum]), value: toNum(tk.at(-1)) });
+        }
+        continue;
+      }
+      if (!section.startsWith('거래내역')) continue;
+      const m1 = /^(\d{4}\/\d{2}\/\d{2})(?:\s+(.*?))?\s+(-?[\d,.]+)\s+(-?[\d,.]+)\s+(-?[\d,.]+)\s+(-?[\d,.]+)\s+(-?[\d,.]+)$/.exec(t);
+      if (!m1) continue;
+      const n2 = page[i + 1];
+      const m2 = n2 && /^([A-Z]{3})\s+(.+?)\s+(-?[\d,.]+)\s+(-?[\d,.]+)\s+(-?[\d,.]+)\s+(-?[\d,.]+)\s+(-?[\d,.]+)$/.exec(n2.text);
+      if (!m2) continue;
+      i++;
+      const [, d, name, q, a, f, , bal] = m1;
+      const [, cur, kind, price, fa, tax, inc, fbal] = m2;
+      rows.push({ d: ymd(d), k: kind.trim(), n: (name || '').trim(), q: toNum(q), p: toNum(price), a: toNum(a), f: toNum(f), x: toNum(tax), it: toNum(inc), bal: toNum(bal), cur, fa: toNum(fa), fbal: toNum(fbal) });
+    }
+  }
+  // 명세서 '예수금'은 발급 시점 값. 거래내역의 마지막 예수금과 비교용으로 함께 둔다.
+  return { broker: 'kiwoom', acct, ...period, rows, holdings, holdTotal, cash, fx, notes: [] };
+}
+
+/** 키움 종합 거래내역 조회 (5줄 1건) */
+function parseKiwoomA(pages) {
+  const rows = [];
+  let acct = '', period = {}, holder = '';
+  for (const page of pages) {
+    for (let i = 0; i < page.length; i++) {
+      const t = page[i].text;
+      if (!acct) { const m = /계좌번호\s*:?\s*([\d-]{6,})/.exec(t); if (m) { acct = maskAccount(m[1]); } }
+      if (!period.from) { const p = periodFrom(t); if (p.from) period = p; }
+      if (!/^\d{4}\/\d{2}\/\d{2}\s+\d+\s+\S/.test(t)) continue;
+      const block = [t];
+      for (let j = i + 1; j < page.length && block.length < 5; j++) {
+        if (/^\d{4}\/\d{2}\/\d{2}\s+\d+\s+\S/.test(page[j].text)) break;
+        block.push(page[j].text);
+      }
+      if (block.length < 4) continue;
+      const tok = (s) => s.split(/\s+/);
+      const right = (arr, n) => { const nums = []; for (let j = arr.length - 1; j >= 0 && nums.length < n; j--) { if (!isNum(arr[j])) break; nums.unshift(arr[j]); } return nums; };
+      const t1 = tok(block[0]);
+      const r1 = right(t1, 5); // 정산금액, 대출금상환, 거래금액(외), 정산금액(외), 예수금잔고
+      const kind = t1[2];
+      const t2 = tok(block[1]);
+      const r2 = right(t2, 6); // 거래금액, 거래및농특세, 상환차금, 거래세(외), 연체합, 외화예수금잔고
+      const cur = t2[0];
+      const name = t2.slice(2, t2.length - r2.length).join(' ');
+      const t3 = tok(block[2]);
+      const io = t3[1] || '';
+      const code = t3.slice(2).find((x) => !isNum(x) && /^[A-Z][A-Z0-9.]{2,11}$/.test(x)) || null;
+      const r3 = right(t3, 6); // 수량, 수수료, 이자, 수수료(외), 연체합(외), 유가금잔
+      const t4 = tok(block[3]).filter((x) => !/^\d{4}\/\d{2}\/\d{2}$/.test(x));
+      const r4 = right(t4, 4); // 단가, 소득세, 미수, 변제합
+      const settle = toNum(r1[0]);
+      const sign = /출금|매수/.test(io) ? -1 : /입금|매도/.test(io) ? 1 : 0;
+      rows.push({ d: ymd(t1[0]), k: kind, n: name, c: code, q: toNum(r3[0]), p: toNum(r4[0]), a: toNum(r2[0]), f: toNum(r3[1]), x: toNum(r2[1]), it: toNum(r4[1]),
+        net: sign * settle, bal: toNum(r1[4]), cur, fa: toNum(r1[2]), io });
+    }
+  }
+  return { broker: 'kiwoom', acct, holder, ...period, rows, notes: [] };
+}
+
+/** 미래에셋 거래내역서 (3줄 1건, 좌표로 열 판정). 매매 기록(입고·출고)과 결제 기록(출금·입금)이 같은 금액으로 이중 기록된다. */
+function parseMirae(pages) {
+  const rows = [];
+  let acct = '', period = {}, holder = '';
+  const B1 = [['f', 380, 440], ['a', 441, 505], ['bal', 506, 565], ['fa', 566, 620], ['fbal', 621, 680], ['misu', 681, 740], ['misuNew', 741, 820]];
+  const B2 = [['q', 120, 180], ['p', 181, 243], ['x', 380, 440], ['cash', 441, 505], ['hold', 506, 565], ['fcash', 566, 620], ['fhold', 621, 680], ['cur', 681, 740]];
+  const col = (x1, B) => { for (const [k, lo, hi] of B) if (x1 >= lo && x1 <= hi) return k; return null; };
+  const DATE = /^20\d\d\/\d\d\/\d\d$/, TIME = /^\d\d:\d\d:\d\d$/;
+  for (const page of pages) {
+    for (let i = 0; i < page.length; i++) {
+      const L = page[i];
+      if (!acct && /^계좌번호/.test(L.text) && /\d{3}.*\d{4}/.test(L.toks[1]?.s || '')) acct = maskAccount(L.toks[1].s);
+      if (!holder) { const k = L.toks.findIndex((t) => t.s === '고객명'); if (k >= 0 && L.toks[k + 1]) holder = L.toks[k + 1].s; }
+      if (!period.from && /^계좌번호/.test(L.text)) { const m = /(\d{8})\s*~\s*(\d{8})/.exec(L.text); if (m) period = { from: ymd(m[1]), to: ymd(m[2]) }; }
+      const first = L.toks[0];
+      if (!first || !DATE.test(first.s) || first.x0 > 40) continue;
+      const rec = { d: ymd(first.s), k: '', n: '', c: null };
+      const kindParts = [];
+      for (const t of L.toks.slice(1)) {
+        if (t.x0 < 230 && !isNum(t.s)) { kindParts.push(t.s); continue; }
+        if (t.x0 >= 230 && t.x1 < 335 && !isNum(t.s)) { rec.c = t.s; continue; }
+        const c = col(t.x1, B1);
+        if (c && isNum(t.s)) rec[c] = toNum(t.s);
+      }
+      rec.k = kindParts.join('');
+      const nm = [];
+      let j = i + 1;
+      for (; j < page.length; j++) {
+        const R = page[j];
+        const f = R.toks[0];
+        if (f && DATE.test(f.s) && f.x0 < 40) break;
+        if (/고객님|계좌정보|^거래내역|^거래일자|^거래번호|^상대금융기관/.test(R.text)) break;
+        if (R.toks.some((t) => TIME.test(t.s))) {
+          const parts = R.toks.filter((t) => t.x0 < 400 && !TIME.test(t.s)).map((t) => t.s);
+          if (parts.length) {
+            rec.cp = parts[0];
+            rec.cpOwn = !!holder && parts.slice(1).some((p) => p === holder);
+          }
+          j++;
+          break;
+        }
+        const isLine2 = f && f.x1 < 75 && /^\d+$/.test(f.s);
+        for (const t of R.toks) {
+          if (!isNum(t.s) && t.x0 > 228 && t.x0 < 385) { nm.push(t.s); continue; }
+          if (!isLine2) continue;
+          const c = col(t.x1, B2);
+          if (c === 'cur' && /^[A-Z]{3}$/.test(t.s)) rec.cur = t.s;
+          else if (c && c !== 'cur' && isNum(t.s)) rec[c] = toNum(t.s);
+        }
+      }
+      i = j - 1;
+      rec.n = nm.join(' ');
+      rec.cur ||= 'KRW';
+      for (const k of ['q', 'p', 'a', 'f', 'x']) rec[k] ||= 0;
+      rows.push(rec);
+    }
+  }
+  return { broker: 'mirae', acct, holder, ...period, rows, notes: [] };
+}
+
+// ───────── 파일 단위 검증 ─────────
+/** 이 파일 안에서 확인 가능한 정합성: 결제 기록 = 매매 기록(미래에셋), 예수금 흐름(일 단위), 보유 수량(키움 명세서는 저장소 전체로 따로 확인) */
+function checkFile(r) {
+  const out = { settle: null, cash: null };
+  if (r.format === 'mirae') {
+    const day = new Map();
+    const g = (d) => { if (!day.has(d)) day.set(d, { bi: 0, bo: 0, so: 0, si: 0, sf: 0, sif: 0, st: 0, sit: 0 }); return day.get(d); };
+    for (const x of r.rows) {
+      if (x.k === '주식매수입고') g(x.d).bi += x.a;
+      if (x.k === '주식매수출금') g(x.d).bo += x.a;
+      if (x.k === '주식매도출고') { const o = g(x.d); o.so += x.a; o.sf += x.f; o.st += x.x; }
+      if (x.k === '주식매도입금') { const o = g(x.d); o.si += x.a; o.sif += x.f; o.sit += x.x; }
+    }
+    const bad = [...day].filter(([, o]) => Math.abs(o.bi - o.bo) > 1 || Math.abs(o.so - o.si) > 1 || Math.abs(o.sf - o.sif) > 1 || Math.abs(o.st - o.sit) > 1).map(([d]) => d);
+    out.settle = { days: day.size, bad };
+  }
+  // 예수금 흐름: 하루 마지막 잔액 = 전날 마지막 잔액 + 그날 현금 증감
+  const cashOf = (x) => {
+    if (r.format === 'kiwoomA') return x.net || 0;
+    if (r.format === 'mirae') {
+      if (x.t === 'BUY' || x.t === 'SELL' || x.t === 'CORP_IN' || x.t === 'CORP_OUT' || x.t === 'IPO_IN') return 0;
+      const v = x.cash || 0;
+      return /출금|송금/.test(x.k) ? -v : v;
+    }
+    // 키움 명세서 (외화 행은 원화 금액이 있을 때만: 세금 납부용 외화매도 등)
+    if (x.t === 'FX') return /매도/.test(x.k) ? x.a : -x.a;
+    if (x.cur !== 'KRW') return 0;
+    if (x.t === 'BUY') return -(x.a + x.f);
+    if (x.t === 'SELL') return x.a - x.f - x.x - x.it;
+    if (x.t === 'DIV' || x.t === 'INT') return x.a - x.x - x.it;
+    if (/출금|송금/.test(x.k) || x.t === 'OUT' || x.t === 'TAX' || x.t === 'IPO_PAY' || x.t === 'IPO_FEE') return -x.a;
+    if (/입금|매도/.test(x.k)) return x.a;
+    return 0;
+  };
+  if (r.format === 'kiwoomA') return out; // 공모 청약 예수금이 따로 표시되는 양식이라 흐름 대조는 생략
+  const days = [];
+  for (const x of r.rows) {
+    const last = days.at(-1);
+    if (!last || last.d !== x.d) days.push({ d: x.d, flow: 0, bal: null });
+    const o = days.at(-1);
+    o.flow += cashOf(x);
+    if (x.bal != null) o.bal = x.bal;
+  }
+  let prev = null; const bad = [];
+  for (const o of days) {
+    if (o.bal == null) { if (prev != null) prev += o.flow; continue; }
+    if (prev != null && Math.abs(prev + o.flow - o.bal) > 1) bad.push({ d: o.d, expect: Math.round(prev + o.flow), actual: o.bal });
+    prev = o.bal;
+  }
+  out.cash = { days: days.length, bad, last: prev };
+  return out;
+}
+
+/** 파일 요약(미리보기용) */
+function summarizeFile(r) {
+  const by = {};
+  for (const x of r.rows) by[x.t] = (by[x.t] || 0) + 1;
+  const ext = r.rows.filter((x) => (x.t === 'IN' || x.t === 'OUT') && x.scope === 'ext');
+  return {
+    count: r.rows.length, by,
+    trades: (by.BUY || 0) + (by.SELL || 0),
+    excluded: (by.SETTLE || 0) + (by.SWEEP || 0),
+    extIn: ext.filter((x) => x.t === 'IN').reduce((s, x) => s + x.a, 0),
+    extOut: ext.filter((x) => x.t === 'OUT').reduce((s, x) => s + x.a, 0),
+    guess: r.rows.filter((x) => x.guess).length,
+  };
+}
+
+/** 저장용 행: 필요한 필드만, 상대방은 기관명만 */
+function storeRow(x) {
+  const o = { id: x.id, acct: x.acct, d: x.d, seq: x.seq, k: x.k, t: x.t };
+  for (const k of ['n', 'c', 'q', 'p', 'a', 'f', 'x', 'it', 'net', 'cur', 'fa', 'bal', 'cash', 'cp', 'scope', 'why', 'guess']) if (x[k] != null && x[k] !== '' && x[k] !== 0 && x[k] !== false) o[k] = x[k];
+  if (o.cur === 'KRW') delete o.cur;
+  return o;
+}
+
+/** 저장소에 반영: 같은 계좌의 파일 기간 안 기존 행은 새 파일 내용으로 바꾼다 */
+function mergeBrokerRows(existing, file) {
+  const from = file.from || file.rows[0]?.d, to = file.to || file.rows.at(-1)?.d;
+  const keep = existing.filter((x) => x.acct !== file.acctKey || x.d < from || x.d > to);
+  const replaced = existing.length - keep.length;
+  const rows = [...keep, ...file.rows.map(storeRow)].sort((a, b) => a.acct.localeCompare(b.acct) || a.d.localeCompare(b.d) || a.seq - b.seq);
+  return { rows, replaced, added: file.rows.length };
+}
+
+// ───────── 실현손익·월별 집계 ─────────
+const emptyAgg = () => ({ buy: 0, sell: 0, realized: 0, fee: 0, tax: 0, div: 0, int: 0, wht: 0, inExt: 0, outExt: 0, inInt: 0, outInt: 0, trades: 0, uncovered: 0, fx: {} });
+const addFx = (o, cur, k, v) => { (o.fx[cur] ||= { realized: 0, div: 0, buy: 0, sell: 0 })[k] += v; };
+/**
+ * 이동평균 원가로 실현손익 계산. 같은 날은 입고·매수를 먼저, 매도를 나중에 반영(단타).
+ * flags[id] = 'ext'|'int'|'skip' 로 입출금 분류를 바꿀 수 있다.
+ * 반환: { accts: {acct: {months, positions, stocks, uncovered[], first, last}}, months, years }
+ */
+function analyzeBroker(rows, { flags = {}, opening = {} } = {}) {
+  const accts = {};
+  const byAcct = new Map();
+  for (const r of rows) {
+    const x = { ...r, q: r.q || 0, p: r.p || 0, a: r.a || 0, f: r.f || 0, x: r.x || 0, it: r.it || 0, fa: r.fa || 0, cur: r.cur || 'KRW', n: r.n || '', seq: r.seq || 0 };
+    if (!byAcct.has(x.acct)) byAcct.set(x.acct, []);
+    byAcct.get(x.acct).push(x);
+  }
+  const allMonths = {};
+  for (const [acct, list] of byAcct) {
+    list.sort((a, b) => a.d.localeCompare(b.d) || a.seq - b.seq);
+    const pos = new Map(); // key → {name, code, qty, cost, cur}
+    const codeOf = new Map(); // normName → code
+    const months = {}, stocks = new Map(), uncovered = [];
+    const ipo = new Map(); // code|name → 불입−환불+수수료
+    const keyOf = (x) => {
+      const nn = normName(x.n);
+      if (x.c) { if (nn) codeOf.set(nn, x.c); return x.c; }
+      return codeOf.get(nn) || nn;
+    };
+    for (const o of opening[acct] || []) pos.set(normName(o.name), { name: o.name, qty: o.qty, cost: o.cost, cur: o.cur || 'KRW' });
+    const M = (d) => (months[d.slice(0, 7)] ||= emptyAgg());
+    const P = (x) => { const k = keyOf(x); if (!pos.has(k)) pos.set(k, { name: x.n, code: x.c || null, qty: 0, cost: 0, cur: x.cur || 'KRW' }); const p = pos.get(k); if (x.n && (!p.name || p.name.length > x.n.length)) p.name = x.n; return p; };
+    const S = (x) => { const k = keyOf(x); if (!stocks.has(k)) stocks.set(k, { name: x.n, realized: 0, sells: 0, buys: 0, cur: x.cur || 'KRW', byYear: {} }); return stocks.get(k); };
+    const days = [];
+    for (const x of list) { if (!days.length || days.at(-1)[0].d !== x.d) days.push([]); days.at(-1).push(x); }
+    for (const day of days) {
+      const m = M(day[0].d);
+      // 1) 수량만 바뀌는 입출고·공모 입고 2) 매수 3) 매도 4) 현금 흐름
+      for (const x of day) {
+        if (x.t === 'CORP_OUT') { const p = P(x); p.qty -= x.q || 0; }
+        if (x.t === 'CORP_IN') { const p = P(x); p.qty += x.q || 0; }
+        if (x.t === 'IPO_PAY') ipo.set(x.c || normName(x.n), (ipo.get(x.c || normName(x.n)) || 0) + x.a);
+        if (x.t === 'IPO_REF') ipo.set(x.c || normName(x.n), (ipo.get(x.c || normName(x.n)) || 0) - x.a);
+        if (x.t === 'IPO_FEE') ipo.set(x.c || normName(x.n), (ipo.get(x.c || normName(x.n)) || 0) + x.a);
+        if (x.t === 'IPO_IN') { const p = P(x); const c = ipo.get(x.c || normName(x.n)); p.qty += x.q || 0; if (c > 0) { p.cost += c; ipo.delete(x.c || normName(x.n)); } else p.noCost = true; }
+      }
+      for (const x of day) {
+        if (x.t !== 'BUY') continue;
+        const fxTrade = x.cur && x.cur !== 'KRW';
+        const amt = fxTrade ? x.fa : x.a;
+        const p = P(x); p.qty += x.q; p.cost += amt + (fxTrade ? 0 : x.f);
+        S(x).buys += amt;
+        if (fxTrade) addFx(m, x.cur, 'buy', amt); else { m.buy += x.a; m.fee += x.f; }
+        m.trades++;
+      }
+      for (const x of day) {
+        if (x.t !== 'SELL') continue;
+        const fxTrade = x.cur && x.cur !== 'KRW';
+        const p = P(x), q = x.q || 0;
+        const proceeds = fxTrade ? x.fa : x.a - x.f - x.x - (x.it || 0);
+        const cov = Math.min(q, Math.max(0, p.qty));
+        const avg = p.qty > 0 ? p.cost / p.qty : 0;
+        const realized = q ? (proceeds * cov) / q - avg * cov : 0;
+        if (cov < q - 1e-9) { const miss = q - cov; uncovered.push({ d: x.d, name: x.n, qty: miss, proceeds: Math.round((proceeds * miss) / q), cur: x.cur || 'KRW' }); m.uncovered += (proceeds * miss) / q; }
+        p.cost -= avg * cov; p.qty -= cov;
+        if (p.qty < 1e-9) { p.qty = 0; p.cost = 0; }
+        const s = S(x); s.realized += realized; s.sells += fxTrade ? x.fa : x.a;
+        const yy = x.d.slice(0, 4); s.byYear[yy] = (s.byYear[yy] || 0) + realized;
+        if (fxTrade) { addFx(m, x.cur, 'sell', x.fa); addFx(m, x.cur, 'realized', realized); }
+        else { m.sell += x.a; m.fee += x.f; m.tax += x.x + (x.it || 0); m.realized += realized; }
+        m.trades++;
+      }
+      for (const x of day) {
+        const fl = flags[x.id];
+        if (fl === 'skip') continue;
+        if (x.t === 'DIV' || x.t === 'INT') {
+          if (x.cur && x.cur !== 'KRW' && !x.a) { if (x.t === 'DIV') addFx(m, x.cur, 'div', x.fa || 0); continue; }
+          const net = x.a - (x.x || 0) - (x.it || 0);
+          m[x.t === 'DIV' ? 'div' : 'int'] += net; m.wht += (x.x || 0) + (x.it || 0);
+        }
+        if (x.t === 'TAX') m.wht += x.a;
+        if (x.t === 'IN' || x.t === 'OUT') {
+          const scope = fl === 'ext' || fl === 'int' ? fl : x.scope;
+          const key = (x.t === 'IN' ? 'in' : 'out') + (scope === 'int' ? 'Int' : 'Ext');
+          m[key] += x.a;
+        }
+      }
+    }
+    for (const [mm, a] of Object.entries(months)) {
+      const t = (allMonths[mm] ||= emptyAgg());
+      for (const k of Object.keys(a)) if (k !== 'fx') t[k] += a[k];
+      for (const [cur, o] of Object.entries(a.fx)) for (const [k, v] of Object.entries(o)) addFx(t, cur, k, v);
+    }
+    accts[acct] = {
+      months, uncovered,
+      positions: [...pos.entries()].filter(([, p]) => p.qty > 1e-9).map(([key, p]) => ({ key, ...p, avg: p.qty ? p.cost / p.qty : 0 })).sort((a, b) => b.cost - a.cost),
+      stocks: [...stocks.entries()].map(([key, s]) => ({ key, ...s })).sort((a, b) => b.realized - a.realized),
+      first: list[0]?.d, last: list.at(-1)?.d,
+      lastCash: [...list].reverse().find((x) => x.bal != null)?.bal ?? null,
+    };
+  }
+  const years = {};
+  for (const [mm, a] of Object.entries(allMonths)) {
+    const y = (years[mm.slice(0, 4)] ||= emptyAgg());
+    for (const k of Object.keys(a)) if (k !== 'fx') y[k] += a[k];
+    for (const [cur, o] of Object.entries(a.fx)) for (const [k, v] of Object.entries(o)) addFx(y, cur, k, v);
+  }
+  return { accts, months: allMonths, years };
+}
+
+/** 키움 명세서 보유 종목과 거래로 계산한 보유 수량 비교 */
+function holdingsCheck(statementHoldings, positions) {
+  const calc = new Map(positions.map((p) => [normName(p.name), p.qty]));
+  const ok = [], diff = [], prior = [];
+  for (const h of statementHoldings || []) {
+    const q = calc.get(normName(h.name)) || 0;
+    if (Math.abs(q - h.qty) < 1e-6) ok.push(h.name);
+    else if (!q && /미국|해외|홍콩|일본|중국/.test(h.market)) prior.push({ name: h.name, qty: h.qty, value: h.value });
+    else diff.push({ name: h.name, stmt: h.qty, calc: q });
+  }
+  const stmtNames = new Set((statementHoldings || []).map((h) => normName(h.name)));
+  for (const p of positions) if (!stmtNames.has(normName(p.name)) && (!p.cur || p.cur === 'KRW')) diff.push({ name: p.name, stmt: 0, calc: p.qty });
+  return { ok: ok.length, diff, prior };
+}
+
 // 구글드라이브 연동 — 브라우저 전용(서버 없음). 기본 권한은 drive.file: 이 앱이 만든 파일만 보고 쓴다.
 // 편한가계부 백업·뱅샐 파일을 드라이브에서 바로 읽을 때만 drive.readonly(읽기 전용)를 추가로 요청한다.
 // 드라이브에는 PIN으로 암호화된 파일만 올라간다(구글도 내용을 읽을 수 없음).
@@ -1667,6 +2185,15 @@ const Drive = {
       (f) => /\.zip$/i.test(f.name) && (/\d{4}-\d{2}-\d{2}.*\d{4}-\d{2}-\d{2}/.test(f.name) || f.name.includes('뱅크샐러드')));
     return list[0] || null;
   },
+  /** (읽기 권한) 증권사 거래내역 PDF: 셀프자산관리 폴더와 편한가계부 백업·뱅샐 ZIP이 있는 폴더의 PDF만 찾는다(드라이브 전체 PDF는 보지 않음) */
+  async brokerPdfs() {
+    const parents = new Set();
+    try { parents.add(await this.ensureFolder()); } catch { /* 폴더 확인 실패는 무시 */ }
+    for (const f of [await this.latestMoneyManagerBackup().catch(() => null), await this.latestBanksalad().catch(() => null)]) for (const p of f?.parents || []) parents.add(p);
+    if (!parents.size) return [];
+    const q = `mimeType='application/pdf' and (${[...parents].map((p) => `'${p}' in parents`).join(' or ')})`;
+    return this.search(q);
+  },
   async bytes(id) { return (await this.api(`${API}/files/${id}?alt=media`)).arrayBuffer(); },
   async email() { return (await (await this.api(`${API}/about?fields=user(emailAddress)`)).json()).user?.emailAddress || ''; },
   async meta(id) { return (await this.api(`${API}/files/${id}?fields=id,modifiedTime,trashed`)).json(); },
@@ -1685,7 +2212,7 @@ const Drive = {
 
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.8.4';
+const APP_VERSION = '0.9.0';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><rect x="104" y="292" width="72" height="120" rx="20" fill="#f6f5f2" opacity=".55"/><rect x="220" y="220" width="72" height="192" rx="20" fill="#f6f5f2" opacity=".8"/><rect x="336" y="140" width="72" height="272" rx="20" fill="#f6f5f2"/><circle cx="372" cy="92" r="30" fill="#f2c14e"/></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -1782,6 +2309,7 @@ function ensureStore(st) {
   st.valuations ||= []; st.valuationImports ||= [];
   st.snapshots ||= []; st.bsImports ||= []; st.bsLedger ||= []; st.bsReview ||= {};
   st.bsConfig = { accounts: {}, manual: [], ...(st.bsConfig || {}) };
+  st.broker = { rows: [], files: [], stmt: {}, flags: {}, ...(st.broker || {}) };
   st.settings = { ...DEFAULT_SETTINGS, ...(st.settings || {}) };
   return st;
 }
@@ -2149,7 +2677,8 @@ function renderApp() {
   const st = S.store;
   if (ALIAS[S.view]) { const a = ALIAS[S.view]; S.view = a[0]; if (a[1]) (S.ui.sub ||= {})[a[0]] = a[1]; }
   if (!TABS.some((t) => t.k === S.view)) S.view = 'home';
-  if (!st.transactions.length && !st.snapshots.length) S.view = 'data';
+  if (!st.transactions.length && !st.snapshots.length && !(st.broker.rows.length && S.view === 'invest')) S.view = 'data';
+  if (!st.transactions.length && !st.snapshots.length && S.view === 'invest') (S.ui.sub ||= {}).invest = 'broker';
   const months = [...new Set(st.transactions.map((t) => t.month))].sort();
   if (!S.ui.month || !months.includes(S.ui.month)) S.ui.month = months.at(-1) || null;
   if (S.ui.spendMonth && !months.includes(S.ui.spendMonth)) S.ui.spendMonth = months.at(-1) || '';
@@ -2473,6 +3002,8 @@ const isSqlite = (u8) => new TextDecoder('latin1').decode(u8.subarray(0, 15)) ==
 async function ingest(items) {
   const st = S.store;
   const txFiles = [];
+  const pdfs = items.filter((it) => /\.pdf$/i.test(it.name) || new TextDecoder('latin1').decode(new Uint8Array(it.buffer).subarray(0, 5)) === '%PDF-');
+  if (pdfs.length) { await ingestPdfs(pdfs); items = items.filter((it) => !pdfs.includes(it)); if (!items.length) { S.view = 'data'; renderApp(); $('#ingest')?.scrollIntoView({ block: 'start' }); return; } }
   for (const it of items) {
     const u8 = new Uint8Array(it.buffer);
     const base = { name: it.name, lastModified: it.lastModified, origin: it.origin || '내 컴퓨터', driveKey: it.driveKey, driveMeta: it.driveMeta };
@@ -2516,6 +3047,74 @@ async function loadBanksalad(it, password) {
     ledger: led.rows, range: ledgerRange(r.inner) || ledgerRange(it.name) };
 }
 
+// ───────── 증권사 거래내역 PDF ─────────
+let pdfjsLoading = null;
+/** pdf.js는 PDF를 처음 열 때만 같은 사이트의 vendor 폴더에서 불러온다(외부 서버 호출 없음) */
+function loadPdfjs() {
+  return (pdfjsLoading ||= import(new URL('./vendor/pdf.min.mjs', location.href).href).then((m) => {
+    m.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.min.mjs', location.href).href;
+    return m;
+  }).catch((e) => { pdfjsLoading = null; throw new Error(`PDF 읽기 도구를 불러오지 못했습니다(${e.message}). 인터넷 연결을 확인하세요.`); }));
+}
+/** PDF 한 개 읽기: 저장된 비밀번호 → 없으면/틀리면 code 'password' */
+async function readBrokerPdf(it, password) {
+  const pdfjs = await loadPdfjs();
+  const pages = await pdfToLines(it.buffer, { password, pdfjs, onProgress: (i, n) => { if (n > 40) Sync.set('busy', `${it.name} 읽는 중… ${i}/${n}쪽`); } });
+  const r = parseBrokerPdf(pages);
+  r.summary = summarizeFile(r);
+  return r;
+}
+/** 여러 PDF를 읽어 미리보기(S.pendingBroker)로 올린다. auto면 읽힌 파일은 바로 저장 */
+async function ingestPdfs(items, { auto = false } = {}) {
+  const st = S.store;
+  const out = [];
+  for (const it of items) {
+    const base = { name: it.name, origin: it.origin || '내 컴퓨터', driveMeta: it.driveMeta || null };
+    try {
+      const r = await readBrokerPdf(it, it.password ?? st.settings.pdfPassword);
+      out.push({ ...base, ok: true, r });
+    } catch (e) {
+      if (e.code === 'password') out.push({ ...base, ok: false, needPassword: true, wrong: e.wrong, buffer: it.buffer, error: e.message });
+      else out.push({ ...base, ok: false, error: e.message, sample: e.sample });
+    }
+  }
+  Sync.set(Sync.connected() ? 'ok' : 'off');
+  if (auto) {
+    const ok = out.filter((x) => x.ok);
+    if (ok.length) saveBrokerFiles(ok, true);
+    const rest = out.filter((x) => !x.ok);
+    if (rest.length) S.pendingBroker = [...(S.pendingBroker || []).filter((x) => !x.ok), ...rest];
+    return { saved: ok, rest };
+  }
+  S.pendingBroker = [...(S.pendingBroker || []).filter((x) => !out.some((o) => o.name === x.name)), ...out];
+  return { saved: [], rest: out };
+}
+/** 읽은 PDF를 저장소에 반영(같은 계좌·기간은 교체) */
+function saveBrokerFiles(list, auto = false) {
+  const b = S.store.broker;
+  for (const x of [...list].sort((p, q) => (p.r.from || '').localeCompare(q.r.from || ''))) {
+    const r = x.r;
+    const m = mergeBrokerRows(b.rows, r);
+    b.rows = m.rows;
+    b.files = [...b.files.filter((f) => !(f.acctKey === r.acctKey && f.from === r.from && f.to === r.to)), {
+      at: new Date().toISOString(), name: x.name, format: r.format, broker: r.broker, acctKey: r.acctKey, from: r.from, to: r.to, count: r.rows.length,
+      trades: r.summary.trades, excluded: r.summary.excluded, extIn: r.summary.extIn, extOut: r.summary.extOut, replaced: m.replaced, auto,
+      settleBad: r.check.settle ? r.check.settle.bad.length : null, cashBad: r.check.cash ? r.check.cash.bad.map((c) => c.d) : null,
+    }].sort((p, q) => p.acctKey.localeCompare(q.acctKey) || (p.from || '').localeCompare(q.from || ''));
+    if (r.holdings) {
+      const prev = b.stmt[r.acctKey];
+      if (!prev || (prev.asOf || '') <= (r.to || '')) b.stmt[r.acctKey] = { asOf: r.to, holdings: r.holdings, cash: r.cash, holdTotal: r.holdTotal };
+    }
+  }
+  S.brokerCache = null;
+}
+const brokerAnalysis = () => {
+  const b = S.store.broker;
+  const key = `${b.rows.length}|${b.files.length}|${Object.keys(b.flags).length}|${JSON.stringify(b.flags).length}`;
+  if (S.brokerCache?.key !== key) S.brokerCache = { key, a: analyzeBroker(b.rows, { flags: b.flags }) };
+  return S.brokerCache.a;
+};
+
 function saveSnapshot(b) {
   const st = S.store;
   const snap = { id: hashId(`${b.month}␟${b.exportedAt}`), month: b.month, exportedAt: b.exportedAt, source: b.name, accounts: b.parsed.accounts, holdings: b.parsed.holdings, loans: b.parsed.loans, insurance: b.parsed.insurance };
@@ -2541,7 +3140,7 @@ async function checkDriveSources({ quiet = false } = {}) {
   pr.applied ||= {};
   const done = [];
   try {
-    Sync.set('busy', '드라이브에서 새 가계부·뱅샐 파일 확인 중…');
+    Sync.set('busy', '드라이브에서 새 가계부·뱅샐·증권사 파일 확인 중…');
     const mm = await Drive.latestMoneyManagerBackup();
     if (mm && pr.applied.mm?.modifiedTime !== mm.modifiedTime) {
       const r = parseMoneyManagerBackup(await Drive.bytes(mm.id), mm.name);
@@ -2570,9 +3169,20 @@ async function checkDriveSources({ quiet = false } = {}) {
         done.push('뱅샐 파일은 비밀번호 입력 필요(설정 화면)');
       }
     }
+    const pdfs = (await Drive.brokerPdfs()).filter((f) => (pr.applied.pdf ||= {})[f.id] !== f.modifiedTime);
+    if (pdfs.length) {
+      const items = [];
+      for (const f of pdfs.reverse()) items.push({ name: f.name, buffer: await Drive.bytes(f.id), origin: `구글드라이브 · ${fmtTime(f.modifiedTime)} 저장`, driveMeta: { id: f.id, modifiedTime: f.modifiedTime } });
+      const res = await ingestPdfs(items, { auto: true });
+      for (const x of res.saved) { pr.applied.pdf[x.driveMeta.id] = x.driveMeta.modifiedTime; done.push(`${BROKERS[x.r.broker]} ${x.r.from?.slice(0, 7) || ''}~${x.r.to?.slice(0, 7) || ''} ${nf.format(x.r.rows.length)}건`); }
+      for (const x of res.rest) {
+        if (x.needPassword) done.push(`${x.name}: 비밀번호 입력 필요(설정 화면)`);
+        else { pr.applied.pdf[x.driveMeta.id] = x.driveMeta.modifiedTime; done.push(`${x.name}: ${x.error}`); }
+      }
+    }
     await DB.set(kP(), pr);
     if (done.length) { await persist(); S.ui.month = null; toast(`드라이브에서 반영: ${done.join(' · ')}`, 'ok'); renderApp(); }
-    else { Sync.set(Sync.connected() ? 'ok' : 'off'); if (!quiet) toast('드라이브에 새 가계부·뱅샐 파일이 없습니다.'); }
+    else { Sync.set(Sync.connected() ? 'ok' : 'off'); if (!quiet) toast('드라이브에 새 가계부·뱅샐·증권사 파일이 없습니다.'); }
   } catch (e) { Sync.set(Sync.connected() ? 'error' : 'off', e.message); toast(e.message || '드라이브 파일 확인 실패', 'error'); }
 }
 
@@ -2609,6 +3219,7 @@ function ingestCard() {
       </ul>
       <div class="row"><button class="primary" id="imp-ok" ${p.plan.incomingCount ? '' : 'disabled'}>저장</button><button class="ghost" id="imp-cancel">취소</button></div>` : ''}
     </div>` : '';
+  const brHtml = brokerPendingHtml();
   return `<section class="card ${Sync.viewOnly() ? 'hidden' : ''}" id="ingest">
     <h2>데이터 넣기 <span class="muted small">매달 한 번</span></h2>
     <div class="ingest-grid">
@@ -2622,17 +3233,49 @@ function ingestCard() {
         <p class="muted small">뱅크샐러드 <b>설정 → 데이터 내보내기 → 파일로 받기</b>로 받은 ZIP을 구글드라이브에 저장해 두면 버튼으로, 아니면 아래에 끌어다 놓으세요. 기간은 아무거나 괜찮고 <b>내보낸 날</b> 기준 잔액이 저장됩니다.</p>
         <div class="row"><button id="bs-drive">드라이브에서 최신 파일 가져오기</button></div>${last(pr.lastBs)}
       </div>
+      <div class="src">
+        <h3>③ 증권사 거래내역 PDF <span class="muted small">매매·실현손익</span></h3>
+        <p class="muted small">월초에 증권사에서 <b>지난달 거래내역 PDF</b>(키움: 잔고 및 거래 명세서 / 미래에셋: 거래내역서)를 받아 <b>셀프자산관리 폴더</b> 또는 편한가계부 백업·뱅샐 파일이 있는 폴더에 올리세요. 비밀번호는 앱에서 한 번 입력하면 기억합니다.</p>
+        <div class="row"><button id="pdf-drive">드라이브에서 새 PDF 가져오기</button></div>${st.broker.files.length ? `<span class="muted small">반영된 파일 ${st.broker.files.length}개 · 마지막 ${esc(st.broker.files.reduce((m, f) => (f.at > m.at ? f : m)).name)}</span>` : ''}
+      </div>
     </div>
     <label class="drop" id="drop">
-      <input type="file" id="file" accept=".xlsx,.mmbak,.zip" multiple hidden>
+      <input type="file" id="file" accept=".xlsx,.mmbak,.zip,.pdf" multiple hidden>
       <b>파일을 끌어다 놓거나 눌러서 선택</b>
-      <span class="muted">편한가계부 백업(.mmbak)·엑셀(.xlsx), 뱅크샐러드 ZIP을 자동으로 구분합니다. 파일은 이 기기 안에서만 읽고 따로 보관하지 않습니다.</span>
+      <span class="muted">편한가계부 백업(.mmbak)·엑셀(.xlsx), 뱅크샐러드 ZIP, 증권사 거래내역 PDF를 자동으로 구분합니다. 파일은 이 기기 안에서만 읽고 원본은 보관하지 않습니다.</span>
     </label>
-    ${bsHtml}${txHtml}
+    ${bsHtml}${txHtml}${brHtml}
     <div class="row mt-s"><button id="src-check">드라이브 새 파일 확인·반영</button>
-      <label class="check inline"><input type="checkbox" id="auto-src" ${pr.autoSources !== false ? 'checked' : ''}> 동기화할 때 드라이브의 새 편한가계부 백업·뱅샐 파일을 자동 반영</label></div>
+      <label class="check inline"><input type="checkbox" id="auto-src" ${pr.autoSources !== false ? 'checked' : ''}> 동기화할 때 드라이브의 새 편한가계부 백업·뱅샐·증권사 PDF를 자동 반영</label></div>
+    ${st.settings.pdfPassword ? '<p class="muted small">증권사 PDF 비밀번호를 기억하고 있습니다(PIN으로 암호화 보관). <button class="link" id="pdf-forget">잊기</button></p>' : ''}
     ${st.settings.bsPassword ? '<p class="muted small">뱅크샐러드 비밀번호를 기억하고 있습니다(자동 반영에 사용). <button class="link" id="bs-forget">잊기</button></p>' : '<p class="muted small">자동 반영하려면 뱅샐 파일을 한 번 열 때 "비밀번호 기억"을 체크하세요.</p>'}
   </section>`;
+}
+function brokerPendingHtml() {
+  const list = S.pendingBroker || [];
+  if (!list.length) return '';
+  const needPw = list.filter((x) => x.needPassword);
+  const ok = list.filter((x) => x.ok), bad = list.filter((x) => !x.ok && !x.needPassword);
+  const period = (r) => `${r.from || '?'} ~ ${r.to || '?'}`;
+  const checkTxt = (r) => {
+    const out = [];
+    if (r.check.settle) out.push(r.check.settle.bad.length ? `<span class="warn">결제 기록 불일치 ${r.check.settle.bad.length}일</span>` : `결제 기록 ${r.check.settle.days}일 일치`);
+    if (r.check.cash) out.push(r.check.cash.bad.length ? `<span class="warn">예수금 흐름 차이 ${r.check.cash.bad.length}일(${r.check.cash.bad.slice(0, 3).map((c) => c.d.slice(5)).join(', ')})</span>` : `예수금 흐름 ${r.check.cash.days}일 일치`);
+    if (r.holdings) out.push(`명세서 보유 종목 ${r.holdings.length}개`);
+    return out.join(' · ');
+  };
+  return `<div class="preview" id="pdf-preview"><h3>증권사 PDF 미리보기</h3>
+    ${needPw.length ? `<form id="pdf-pw" class="inline-form"><label>PDF 비밀번호 (${needPw.map((x) => esc(x.name)).join(', ')})${needPw.some((x) => x.wrong) ? ' <span class="neg small">틀렸습니다</span>' : ''}<input name="pw" type="password" required autocomplete="off" inputmode="numeric"></label>
+      <label class="check inline"><input type="checkbox" name="keep" checked> 기억 (PIN으로 암호화해 보관, 자동 반영에 사용)</label><button class="primary">열기</button></form>` : ''}
+    ${ok.length ? `<div class="scroll"><table class="tbl"><thead><tr><th>파일</th><th>양식·계좌</th><th>기간</th><th class="r">거래</th><th class="r">매매</th><th class="r">집계 제외</th><th class="r">외부 입금</th><th class="r">외부 출금</th><th>검증</th></tr></thead><tbody>
+      ${ok.map((x) => `<tr><td>${esc(x.name)}<div class="muted small">${esc(x.origin)}</div></td><td>${esc(FORMATS[x.r.format])}<div class="muted small">${esc(BROKERS[x.r.broker])} ${esc(x.r.acct)}</div></td><td class="nowrap">${period(x.r)}</td>
+        <td class="r">${nf.format(x.r.rows.length)}</td><td class="r">${nf.format(x.r.summary.trades)}</td><td class="r">${nf.format(x.r.summary.excluded)}</td><td class="r nowrap">${won(x.r.summary.extIn)}</td><td class="r nowrap">${won(x.r.summary.extOut)}</td><td class="small">${checkTxt(x.r)}</td></tr>`).join('')}
+      </tbody></table></div>
+      <ul class="plan muted small"><li>같은 계좌의 같은 기간 거래는 새 파일 내용으로 바꿉니다(중복 없음).</li><li>집계 제외: 미래에셋 결제 기록(매매와 같은 금액이 한 번 더 적힘)·키움 원화대용(미국주식 주문용 내부 처리).</li>
+      ${ok.some((x) => x.r.summary.guess) ? '<li>출처가 적혀 있지 않은 입금(키움)은 <b>외부 입금</b>으로 봅니다. 투자 → 증권사 실적에서 바꿀 수 있습니다.</li>' : ''}</ul>
+      <div class="row"><button class="primary" id="pdf-ok">저장</button><button class="ghost" id="pdf-cancel">취소</button></div>` : `<div class="row"><button class="ghost" id="pdf-cancel">닫기</button></div>`}
+    ${bad.map((x) => `<p class="neg small">${esc(x.name)}: ${esc(x.error)}${x.sample ? `<br><span class="muted">첫 줄: ${esc(x.sample.slice(0, 120))}</span><br><span class="muted">새 증권사 양식이면 이 PDF로 읽기 기능을 추가할 수 있습니다.</span>` : ''}</p>`).join('')}
+  </div>`;
 }
 function bindIngest() {
   const st = S.store;
@@ -2685,6 +3328,41 @@ function bindIngest() {
     } catch (err) { toast(err.message || '열지 못했습니다.', 'error'); pw.pw.select(); }
   };
   if ($('#bs-forget')) $('#bs-forget').onclick = async () => { delete st.settings.bsPassword; await persist(); renderApp(); };
+  if ($('#pdf-forget')) $('#pdf-forget').onclick = async () => { delete st.settings.pdfPassword; await persist(); renderApp(); };
+  $('#pdf-drive').onclick = () => withDrive(async () => {
+    toast('드라이브에서 증권사 PDF를 찾는 중…');
+    const files = await Drive.brokerPdfs();
+    const fresh = files.filter((f) => (S.profile.applied?.pdf || {})[f.id] !== f.modifiedTime);
+    if (!files.length) return toast('셀프자산관리 폴더(또는 편한가계부 백업·뱅샐 폴더)에 PDF가 없습니다.', 'error');
+    const pick = fresh.length ? fresh : files.slice(0, 1);
+    const items = [];
+    for (const f of pick.reverse()) items.push({ name: f.name, buffer: await Drive.bytes(f.id), origin: `구글드라이브 · ${fmtTime(f.modifiedTime)} 저장`, driveMeta: { id: f.id, modifiedTime: f.modifiedTime } });
+    await ingestPdfs(items);
+    renderApp(); $('#pdf-preview')?.scrollIntoView({ block: 'start' });
+  }, { read: true });
+  const ppw = $('#pdf-pw');
+  if (ppw) ppw.onsubmit = async (e) => {
+    e.preventDefault();
+    const pw = ppw.pw.value, keep = ppw.keep.checked;
+    const waiting = S.pendingBroker.filter((x) => x.needPassword);
+    S.pendingBroker = S.pendingBroker.filter((x) => !x.needPassword);
+    toast('PDF 읽는 중…');
+    await ingestPdfs(waiting.map((x) => ({ name: x.name, buffer: x.buffer, origin: x.origin, driveMeta: x.driveMeta, password: pw })));
+    if (keep && S.pendingBroker.some((x) => x.ok)) { st.settings.pdfPassword = pw; await persist(); }
+    renderApp(); $('#pdf-preview')?.scrollIntoView({ block: 'start' });
+  };
+  if ($('#pdf-cancel')) $('#pdf-cancel').onclick = () => { S.pendingBroker = null; renderApp(); };
+  if ($('#pdf-ok')) $('#pdf-ok').onclick = async () => {
+    const ok = S.pendingBroker.filter((x) => x.ok);
+    saveBrokerFiles(ok);
+    for (const x of ok) if (x.driveMeta) ((S.profile.applied ||= {}).pdf ||= {})[x.driveMeta.id] = x.driveMeta.modifiedTime;
+    await DB.set(kP(), S.profile);
+    await persist();
+    S.pendingBroker = S.pendingBroker.filter((x) => !x.ok);
+    toast(`증권사 거래 ${nf.format(ok.reduce((n, x) => n + x.r.rows.length, 0))}건을 반영했습니다.`, 'ok');
+    if (!S.pendingBroker.length) { S.pendingBroker = null; go('invest', 'broker'); return; }
+    renderApp();
+  };
   if ($('#bs-month')) $('#bs-month').onchange = (e) => { if (e.target.value) { S.pendingBs.month = e.target.value; renderApp(); } };
   if ($('#bs-ok')) $('#bs-ok').onclick = async () => {
     const b = S.pendingBs;
@@ -3843,8 +4521,9 @@ function cashAccounts(el) {
 
 // ───────── 투자 ─────────
 function viewInvestTab(main, months) {
-  const { cur, el } = tabShell(main, 'invest', '투자', [['now', '현황'], ['trend', '추이·성과'], ['market', '시장 지표']]);
-  if (cur === 'now') { viewInvest(el, months); el.insertAdjacentHTML('beforeend', `${linkRow('stockKR', '국내')}${linkRow('stockUS', '해외')}${linkRow('coin', '코인')}`); }
+  const { cur, el } = tabShell(main, 'invest', '투자', [['now', '현황'], ['broker', '증권사 실적'], ['trend', '추이·성과'], ['market', '시장 지표']]);
+  if (cur === 'broker') viewBroker(el);
+  else if (cur === 'now') { viewInvest(el, months); el.insertAdjacentHTML('beforeend', `${linkRow('stockKR', '국내')}${linkRow('stockUS', '해외')}${linkRow('coin', '코인')}`); }
   else if (cur === 'trend') investTrend(el);
   else {
     el.innerHTML = `${marketCard(['국내', '미국'], '주식 지수', 330)}${marketCard(['코인', '환율', '원자재'], '코인·환율·원자재', 480)}
@@ -4188,6 +4867,140 @@ function viewCheck(main) {
 }
 
 const propKey2 = (s) => String(s || '').replace(/\s+/g, '');
+
+// ───────── 투자 · 증권사 실적 (증권사 거래내역 PDF) ─────────
+/** 월별 손익 막대(양수·음수) + 누적 선 */
+function pnlBars(labels, values) {
+  const narrow = window.innerWidth < 860;
+  const W = narrow ? 400 : 760, H = narrow ? 210 : 250, L = narrow ? 54 : 64, R = 10, T = 14, B = 30;
+  const cum = []; values.reduce((s, v, i) => (cum[i] = s + v), 0);
+  const all = [...values, ...cum, 0];
+  let lo = Math.min(...all), hi = Math.max(...all);
+  if (hi === lo) hi = lo + 1;
+  const step = niceStep(hi - lo);
+  lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+  const y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const gw = (W - L - R) / Math.max(1, labels.length), bw = Math.min(28, gw * 0.62);
+  let g = '';
+  for (let v = lo; v <= hi + 1e-6; v += step) g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" class="grid"/><text x="${L - 8}" y="${y(v) + 4}" class="tick" text-anchor="end">${man(v)}</text>`;
+  g += `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--line)" stroke-width="1.5"/>`;
+  const every = Math.ceil(labels.length / (narrow ? 6 : 12));
+  labels.forEach((lab, i) => {
+    const cx = L + gw * i + gw / 2, v = values[i] || 0;
+    g += `<rect x="${cx - bw / 2}" y="${Math.min(y(v), y(0))}" width="${bw}" height="${Math.max(1, Math.abs(y(v) - y(0)))}" rx="3" fill="${v < 0 ? 'var(--c-expense)' : 'var(--c-income)'}"><title>${esc(lab)} 실현손익 ${won(v)} · 누적 ${won(cum[i])}</title></rect>`;
+    if (i % every === 0 || i === labels.length - 1) g += `<text x="${cx}" y="${H - 10}" class="tick" text-anchor="middle">${esc(lab)}</text>`;
+  });
+  if (labels.length > 1) g += `<polyline fill="none" stroke="var(--c-accent)" stroke-width="2" points="${cum.map((v, i) => `${L + gw * i + gw / 2},${y(v)}`).join(' ')}"/>`;
+  return `<div class="legend"><span><i style="background:var(--c-income)"></i>월 실현손익(이익)</span><span><i style="background:var(--c-expense)"></i>(손실)</span>${labels.length > 1 ? '<span><i style="background:var(--c-accent)"></i>누적</span>' : ''}</div><svg viewBox="0 0 ${W} ${H}" class="chart" role="img">${g}</svg>`;
+}
+const mw = (v) => (Math.abs(v) < 1e5 ? won(v) : `${man(v)}원`);
+/** 표가 길면 앞부분만 보이고 나머지는 펼쳐 보기 */
+const foldRows = (rows, head, n = 15) => rows.length <= n ? rows.join('') : `${rows.slice(0, n).join('')}<tr><td colspan="${head}" class="l"><details><summary class="small">나머지 ${rows.length - n}개 보기</summary><table class="tbl num"><tbody>${rows.slice(n).join('')}</tbody></table></details></td></tr>`;
+const brAcctName = (k) => { const [br, m] = k.split(':'); return `${BROKERS[br] || br} ${m}`; };
+const sumAgg = (list) => list.reduce((t, a) => { for (const k of ['buy', 'sell', 'realized', 'fee', 'tax', 'div', 'int', 'wht', 'inExt', 'outExt', 'inInt', 'outInt', 'trades', 'uncovered']) t[k] = (t[k] || 0) + (a[k] || 0); for (const [c, o] of Object.entries(a.fx || {})) { t.fx[c] ||= { realized: 0, div: 0 }; t.fx[c].realized += o.realized; t.fx[c].div += o.div; } return t; }, { fx: {} });
+
+function viewBroker(el) {
+  const st = S.store, b = st.broker;
+  if (!b.rows.length) {
+    el.innerHTML = `<section class="card"><h2>증권사 거래내역이 아직 없습니다</h2>
+      <p class="muted">월초에 증권사에서 <b>지난달 거래내역 PDF</b>를 받아 구글드라이브의 <b>셀프자산관리 폴더</b>(또는 편한가계부 백업·뱅샐 파일이 있는 폴더)에 올리면, 동기화할 때 자동으로 읽어 실현손익·수수료·세금·배당·입출금을 월별로 정리합니다.</p>
+      <ul class="plan small"><li><b>키움증권</b>: 영웅문·홈페이지 → 잔고 및 거래 명세서(PDF)</li><li><b>미래에셋증권</b>: 홈페이지 → 거래내역서(증명서, PDF)</li><li>처음 한 번은 1년치를 받아 두면 그 뒤로는 매달 지난달만 올리면 됩니다.</li></ul>
+      <button class="primary" id="br-go-data">데이터 화면으로</button></section>`;
+    $('#br-go-data').onclick = () => go('data');
+    return;
+  }
+  const A = brokerAnalysis();
+  const years = Object.keys(A.years).sort();
+  const ySel = S.ui.brYear === 'all' || years.includes(S.ui.brYear) ? S.ui.brYear : years.at(-1);
+  S.ui.brYear = ySel;
+  const accts = Object.keys(A.accts).sort();
+  const aSel = accts.includes(S.ui.brAcct) ? S.ui.brAcct : 'all';
+  const inY = (d) => ySel === 'all' || d.startsWith(ySel);
+  const src = aSel === 'all' ? A.months : A.accts[aSel].months;
+  const months = Object.keys(src).sort().filter(inY);
+  const T = sumAgg(months.map((m) => src[m]));
+  const cost = T.fee + T.tax;
+  const netIn = T.inExt - T.outExt;
+  const perAcct = accts.filter((k) => aSel === 'all' || k === aSel);
+  // 종목별 실현손익(선택 연도)
+  const stocks = perAcct.flatMap((k) => A.accts[k].stocks.map((s) => ({ ...s, acct: k, v: ySel === 'all' ? s.realized : s.byYear[ySel] || 0 }))).filter((s) => Math.abs(s.v) >= 1 && s.cur === 'KRW');
+  const top = [...stocks].sort((p, q) => q.v - p.v).slice(0, 8), worst = [...stocks].sort((p, q) => p.v - q.v).filter((s) => s.v < 0).slice(0, 8);
+  // 보유 종목(거래로 계산) + 뱅샐 최신 평가액 매칭
+  const snap = st.snapshots.at(-1);
+  const bsVal = (p, acct) => {
+    if (!snap?.holdings?.length) return null;
+    const br = acct.startsWith('kiwoom') ? /키움/ : acct.startsWith('mirae') ? /미래/ : /./;
+    const hit = snap.holdings.filter((h) => normName(h.name) === normName(p.name) && br.test(h.broker || ''));
+    return hit.length ? hit.reduce((s, h) => s + (h.value || 0), 0) : null;
+  };
+  const pos = perAcct.flatMap((k) => A.accts[k].positions.map((p) => ({ ...p, acct: k, value: bsVal(p, k) })));
+  const posCost = pos.filter((p) => p.cur === 'KRW').reduce((s, p) => s + p.cost, 0);
+  const matched = pos.filter((p) => p.value != null);
+  // 입출금
+  const flows = b.rows.filter((x) => (x.t === 'IN' || x.t === 'OUT') && inY(x.d) && (aSel === 'all' || x.acct === aSel));
+  const uncovered = perAcct.flatMap((k) => A.accts[k].uncovered.filter((u) => inY(u.d)).map((u) => ({ ...u, acct: k })));
+  const fxDiv = T.fx.USD?.div || 0;
+  const scopeOf = (x) => b.flags[x.id] || x.scope;
+
+  el.innerHTML = `
+  <div class="row wrap mb-s"><div class="seg wrap" id="br-year">${years.map((y) => `<button data-y="${y}" class="${y === ySel ? 'on' : ''}">${y}년</button>`).join('')}<button data-y="all" class="${ySel === 'all' ? 'on' : ''}">전체</button></div>
+    <select id="br-acct"><option value="all">모든 계좌</option>${accts.map((k) => `<option value="${k}" ${k === aSel ? 'selected' : ''}>${esc(brAcctName(k))}</option>`).join('')}</select></div>
+  <section class="kpis">
+    <div class="kpi"><div class="k-label">실현손익</div><div class="k-val ${T.realized < 0 ? 'neg' : 'pos'}">${T.realized > 0 ? '+' : ''}${mw(T.realized)}</div><span class="delta">수수료·거래세 뺀 금액 · 매매 ${nf.format(T.trades)}건</span></div>
+    <div class="kpi"><div class="k-label">거래 비용</div><div class="k-val">${mw(cost)}</div><span class="delta">수수료 ${mw(T.fee)} · 거래세 ${mw(T.tax)}${T.sell ? ` · 매도액의 ${((cost / T.sell) * 100).toFixed(2)}%` : ''}</span></div>
+    <div class="kpi"><div class="k-label">배당·이자 (세후)</div><div class="k-val">${mw(T.div + T.int)}</div><span class="delta">원천징수 ${mw(T.wht)}${fxDiv ? ` · 해외 배당 $${fxDiv.toFixed(2)}` : ''}</span></div>
+    <div class="kpi"><div class="k-label">외부 순입금</div><div class="k-val">${signMan(netIn)}원</div><span class="delta">은행 등에서 넣은 돈 ${man(T.inExt)} − 뺀 돈 ${man(T.outExt)}${T.inInt || T.outInt ? ` · 본인 계좌 간 이동 ${man(T.inInt - T.outInt)}(원금 아님)` : ''}</span></div>
+  </section>
+  <section class="card"><h2>월별 실현손익 ${ySel === 'all' ? '' : `· ${ySel}년`}</h2>
+    ${months.length ? pnlBars(months.map((m) => m.slice(2).replace('-', '.')), months.map((m) => src[m].realized)) : '<p class="muted">선택한 기간에 거래가 없습니다.</p>'}
+    <div class="scroll mt-s"><table class="tbl num"><thead><tr><th>월</th><th>매수</th><th>매도</th><th>실현손익</th><th>수수료</th><th>거래세</th><th>배당·이자</th><th>외부 입금</th><th>외부 출금</th><th>계좌 간 이동</th></tr></thead>
+    <tbody>${[...months].reverse().map((m) => { const a = src[m]; return `<tr><td>${m}</td><td>${man(a.buy)}</td><td>${man(a.sell)}</td><td class="${a.realized < 0 ? 'neg' : 'pos'}">${signMan(a.realized)}</td><td>${nf.format(Math.round(a.fee))}</td><td>${nf.format(Math.round(a.tax))}</td><td>${nf.format(Math.round(a.div + a.int))}</td><td>${a.inExt ? man(a.inExt) : '-'}</td><td>${a.outExt ? man(a.outExt) : '-'}</td><td>${a.inInt || a.outInt ? signMan(a.inInt - a.outInt) : '-'}</td></tr>`; }).join('')}
+    <tr class="total"><td>합계</td><td>${man(T.buy)}</td><td>${man(T.sell)}</td><td class="${T.realized < 0 ? 'neg' : 'pos'}">${signMan(T.realized)}</td><td>${nf.format(Math.round(T.fee))}</td><td>${nf.format(Math.round(T.tax))}</td><td>${nf.format(Math.round(T.div + T.int))}</td><td>${man(T.inExt)}</td><td>${man(T.outExt)}</td><td>${signMan(T.inInt - T.outInt)}</td></tr></tbody></table></div>
+    <p class="muted small">실현손익은 계좌·종목별 <b>이동평균 매입단가</b>로 계산합니다(키움 일별 실현손익과 같은 방식). 매수 수수료는 원가에, 매도 수수료·거래세는 매도 금액에서 뺍니다. 평가손익(미실현)은 아래 보유 종목에서 봅니다.</p>
+  </section>
+  <div class="grid2">
+    <section class="card"><h2>종목별 실현손익 · 이익 상위</h2>${top.length ? `<table class="tbl num"><tbody>${top.map((s) => `<tr><td class="l">${esc(s.name)}${aSel === 'all' && accts.length > 1 ? ` <span class="muted small">${esc(BROKERS[s.acct.split(':')[0]] || '')}</span>` : ''}</td><td class="pos">${signMan(s.v)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">없음</p>'}</section>
+    <section class="card"><h2>종목별 실현손익 · 손실 상위</h2>${worst.length ? `<table class="tbl num"><tbody>${worst.map((s) => `<tr><td class="l">${esc(s.name)}${aSel === 'all' && accts.length > 1 ? ` <span class="muted small">${esc(BROKERS[s.acct.split(':')[0]] || '')}</span>` : ''}</td><td class="neg">${signMan(s.v)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">손실 종목 없음</p>'}</section>
+  </div>
+  <section class="card"><h2>보유 종목 · 거래내역 기준 평단 <span class="muted small">${pos.length}종목 · 원가 ${man(posCost)}원</span></h2>
+    ${pos.length ? `<div class="scroll"><table class="tbl num"><thead><tr><th class="l">종목</th><th class="l">계좌</th><th>수량</th><th>평균 단가</th><th>매입 원가</th><th>뱅샐 평가액</th><th>평가손익</th></tr></thead><tbody>
+    ${foldRows(pos.map((p) => `<tr><td class="l">${esc(p.name)}</td><td class="l small">${esc(brAcctName(p.acct))}</td><td>${nf.format(p.qty)}</td><td>${nf.format(Math.round(p.avg))}</td><td>${nf.format(Math.round(p.cost))}</td><td>${p.value == null ? '-' : nf.format(Math.round(p.value))}</td><td class="${p.value != null && p.value < p.cost ? 'neg' : 'pos'}">${p.value == null ? '-' : `${signMan(p.value - p.cost)} (${signPct((p.value / p.cost - 1) * 100)})`}</td></tr>`), 7)}</tbody></table></div>
+    <p class="muted small">평단은 거래내역 PDF로 계산한 값입니다. 평가액은 가장 최근 뱅샐 스냅샷(${snap ? esc(snap.month) : '없음'})에서 같은 증권사·종목명을 찾아 붙였습니다(${matched.length}/${pos.length}종목). 시점이 달라 참고용입니다.</p>` : '<p class="muted">거래내역상 남아 있는 종목이 없습니다.</p>'}
+  </section>
+  <section class="card"><h2>계좌별 데이터 상태</h2>
+    <div class="scroll"><table class="tbl"><thead><tr><th>계좌</th><th>반영 기간</th><th>파일</th><th>검증</th></tr></thead><tbody>
+    ${accts.map((k) => {
+      const a = A.accts[k], fs = b.files.filter((f) => f.acctKey === k), stmt = b.stmt[k];
+      const hc = stmt ? holdingsCheck(stmt.holdings, a.positions) : null;
+      const checks = [];
+      if (hc) checks.push(hc.diff.length ? `<span class="warn">명세서 보유 수량과 다른 종목 ${hc.diff.length}개 (${hc.diff.slice(0, 3).map((d) => esc(d.name)).join(', ')})</span>` : `명세서(${esc(stmt.asOf)}) 보유 ${hc.ok}종목 수량 일치`);
+      if (hc?.prior.length) checks.push(`<span class="muted">이전부터 보유(원가 없음): ${hc.prior.map((p) => esc(p.name)).join(', ')} → 뱅샐 잔고로 관리</span>`);
+      const sb = fs.filter((f) => f.settleBad), cb = fs.filter((f) => f.cashBad?.length);
+      if (fs.some((f) => f.settleBad != null)) checks.push(sb.length ? `<span class="warn">결제 기록 불일치 파일 ${sb.length}개</span>` : '매매·결제 기록 일치');
+      checks.push(cb.length ? `<span class="muted">예수금 흐름 차이 ${cb.reduce((n, f) => n + f.cashBad.length, 0)}일 (미수·외화 등)</span>` : '예수금 흐름 일치');
+      if (a.lastCash != null) checks.push(`마지막 예수금 ${won(a.lastCash)}`);
+      return `<tr><td class="nowrap">${esc(brAcctName(k))}</td><td class="nowrap">${a.first} ~ ${a.last}</td><td class="small">${fs.map((f) => `${esc(f.from || '')}~${esc(f.to || '')} <span class="muted">(${nf.format(f.count)}건)</span>`).join('<br>')}</td><td class="small">${checks.join('<br>')}</td></tr>`;
+    }).join('')}</tbody></table></div>
+  </section>
+  <section class="card"><h2>입출금 분류 <span class="muted small">${ySel === 'all' ? '전체' : `${ySel}년`} ${flows.length}건</span></h2>
+    <p class="muted small">은행 ↔ 증권계좌는 <b>외부</b>(투자원금), 본인 증권계좌끼리는 <b>내부 이동</b>(원금 아님)으로 셉니다. 출처가 없는 입금은 외부로 가정했으니 다르면 바꿔 주세요.</p>
+    ${flows.length ? `<div class="scroll"><table class="tbl"><thead><tr><th>날짜</th><th>계좌</th><th>구분</th><th class="r">금액</th><th>출처·근거</th><th>분류</th></tr></thead><tbody>
+    ${foldRows([...flows].reverse().map((x) => `<tr><td class="nowrap">${x.d}</td><td class="small nowrap">${esc(brAcctName(x.acct))}</td><td>${esc(x.k)}</td><td class="r nowrap">${x.t === 'OUT' ? '−' : '+'}${won(x.a)}</td><td class="small">${esc(x.why || x.cp || '')}</td>
+      <td><select data-flag="${x.id}" ${Sync.viewOnly() ? 'disabled' : ''}><option value="ext" ${scopeOf(x) === 'ext' ? 'selected' : ''}>외부(원금)</option><option value="int" ${scopeOf(x) === 'int' ? 'selected' : ''}>내부 이동</option><option value="skip" ${b.flags[x.id] === 'skip' ? 'selected' : ''}>집계 제외</option></select></td></tr>`), 6, 12)}</tbody></table></div>` : '<p class="muted">입출금이 없습니다.</p>'}
+  </section>
+  ${uncovered.length ? `<section class="card"><h2>매입 원가가 없는 매도 ${uncovered.length}건</h2><p class="muted small">반영된 거래내역 이전에 산 주식을 판 경우입니다. 이전 보유분은 뱅샐 잔고 기준으로 보기로 해서 실현손익에서 빼고, 매도 금액만 표시합니다.</p>
+    <table class="tbl num"><tbody>${uncovered.slice(0, 30).map((u) => `<tr><td class="l">${u.d}</td><td class="l">${esc(u.name)}</td><td>${nf.format(u.qty)}주</td><td>${won(u.proceeds)}</td></tr>`).join('')}</tbody></table></section>` : ''}`;
+  $('#br-year').onclick = (e) => { const t = e.target.closest('[data-y]'); if (t) { S.ui.brYear = t.dataset.y; renderApp(); } };
+  $('#br-acct').onchange = (e) => { S.ui.brAcct = e.target.value; renderApp(); };
+  el.querySelectorAll('[data-flag]').forEach((s) => {
+    s.onchange = async () => {
+      const row = b.rows.find((x) => x.id === s.dataset.flag);
+      if (s.value === row.scope) delete b.flags[row.id]; else b.flags[row.id] = s.value;
+      S.brokerCache = null;
+      await persist(); renderApp();
+    };
+  });
+}
 
 })();
 </script>

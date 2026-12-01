@@ -1,6 +1,6 @@
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.8.4';
+const APP_VERSION = '0.9.0';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><rect x="104" y="292" width="72" height="120" rx="20" fill="#f6f5f2" opacity=".55"/><rect x="220" y="220" width="72" height="192" rx="20" fill="#f6f5f2" opacity=".8"/><rect x="336" y="140" width="72" height="272" rx="20" fill="#f6f5f2"/><circle cx="372" cy="92" r="30" fill="#f2c14e"/></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -97,6 +97,7 @@ function ensureStore(st) {
   st.valuations ||= []; st.valuationImports ||= [];
   st.snapshots ||= []; st.bsImports ||= []; st.bsLedger ||= []; st.bsReview ||= {};
   st.bsConfig = { accounts: {}, manual: [], ...(st.bsConfig || {}) };
+  st.broker = { rows: [], files: [], stmt: {}, flags: {}, ...(st.broker || {}) };
   st.settings = { ...DEFAULT_SETTINGS, ...(st.settings || {}) };
   return st;
 }
@@ -464,7 +465,8 @@ function renderApp() {
   const st = S.store;
   if (ALIAS[S.view]) { const a = ALIAS[S.view]; S.view = a[0]; if (a[1]) (S.ui.sub ||= {})[a[0]] = a[1]; }
   if (!TABS.some((t) => t.k === S.view)) S.view = 'home';
-  if (!st.transactions.length && !st.snapshots.length) S.view = 'data';
+  if (!st.transactions.length && !st.snapshots.length && !(st.broker.rows.length && S.view === 'invest')) S.view = 'data';
+  if (!st.transactions.length && !st.snapshots.length && S.view === 'invest') (S.ui.sub ||= {}).invest = 'broker';
   const months = [...new Set(st.transactions.map((t) => t.month))].sort();
   if (!S.ui.month || !months.includes(S.ui.month)) S.ui.month = months.at(-1) || null;
   if (S.ui.spendMonth && !months.includes(S.ui.spendMonth)) S.ui.spendMonth = months.at(-1) || '';
@@ -788,6 +790,8 @@ const isSqlite = (u8) => new TextDecoder('latin1').decode(u8.subarray(0, 15)) ==
 async function ingest(items) {
   const st = S.store;
   const txFiles = [];
+  const pdfs = items.filter((it) => /\.pdf$/i.test(it.name) || new TextDecoder('latin1').decode(new Uint8Array(it.buffer).subarray(0, 5)) === '%PDF-');
+  if (pdfs.length) { await ingestPdfs(pdfs); items = items.filter((it) => !pdfs.includes(it)); if (!items.length) { S.view = 'data'; renderApp(); $('#ingest')?.scrollIntoView({ block: 'start' }); return; } }
   for (const it of items) {
     const u8 = new Uint8Array(it.buffer);
     const base = { name: it.name, lastModified: it.lastModified, origin: it.origin || '내 컴퓨터', driveKey: it.driveKey, driveMeta: it.driveMeta };
@@ -831,6 +835,74 @@ async function loadBanksalad(it, password) {
     ledger: led.rows, range: ledgerRange(r.inner) || ledgerRange(it.name) };
 }
 
+// ───────── 증권사 거래내역 PDF ─────────
+let pdfjsLoading = null;
+/** pdf.js는 PDF를 처음 열 때만 같은 사이트의 vendor 폴더에서 불러온다(외부 서버 호출 없음) */
+function loadPdfjs() {
+  return (pdfjsLoading ||= import(new URL('./vendor/pdf.min.mjs', location.href).href).then((m) => {
+    m.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdf.worker.min.mjs', location.href).href;
+    return m;
+  }).catch((e) => { pdfjsLoading = null; throw new Error(`PDF 읽기 도구를 불러오지 못했습니다(${e.message}). 인터넷 연결을 확인하세요.`); }));
+}
+/** PDF 한 개 읽기: 저장된 비밀번호 → 없으면/틀리면 code 'password' */
+async function readBrokerPdf(it, password) {
+  const pdfjs = await loadPdfjs();
+  const pages = await pdfToLines(it.buffer, { password, pdfjs, onProgress: (i, n) => { if (n > 40) Sync.set('busy', `${it.name} 읽는 중… ${i}/${n}쪽`); } });
+  const r = parseBrokerPdf(pages);
+  r.summary = summarizeFile(r);
+  return r;
+}
+/** 여러 PDF를 읽어 미리보기(S.pendingBroker)로 올린다. auto면 읽힌 파일은 바로 저장 */
+async function ingestPdfs(items, { auto = false } = {}) {
+  const st = S.store;
+  const out = [];
+  for (const it of items) {
+    const base = { name: it.name, origin: it.origin || '내 컴퓨터', driveMeta: it.driveMeta || null };
+    try {
+      const r = await readBrokerPdf(it, it.password ?? st.settings.pdfPassword);
+      out.push({ ...base, ok: true, r });
+    } catch (e) {
+      if (e.code === 'password') out.push({ ...base, ok: false, needPassword: true, wrong: e.wrong, buffer: it.buffer, error: e.message });
+      else out.push({ ...base, ok: false, error: e.message, sample: e.sample });
+    }
+  }
+  Sync.set(Sync.connected() ? 'ok' : 'off');
+  if (auto) {
+    const ok = out.filter((x) => x.ok);
+    if (ok.length) saveBrokerFiles(ok, true);
+    const rest = out.filter((x) => !x.ok);
+    if (rest.length) S.pendingBroker = [...(S.pendingBroker || []).filter((x) => !x.ok), ...rest];
+    return { saved: ok, rest };
+  }
+  S.pendingBroker = [...(S.pendingBroker || []).filter((x) => !out.some((o) => o.name === x.name)), ...out];
+  return { saved: [], rest: out };
+}
+/** 읽은 PDF를 저장소에 반영(같은 계좌·기간은 교체) */
+function saveBrokerFiles(list, auto = false) {
+  const b = S.store.broker;
+  for (const x of [...list].sort((p, q) => (p.r.from || '').localeCompare(q.r.from || ''))) {
+    const r = x.r;
+    const m = mergeBrokerRows(b.rows, r);
+    b.rows = m.rows;
+    b.files = [...b.files.filter((f) => !(f.acctKey === r.acctKey && f.from === r.from && f.to === r.to)), {
+      at: new Date().toISOString(), name: x.name, format: r.format, broker: r.broker, acctKey: r.acctKey, from: r.from, to: r.to, count: r.rows.length,
+      trades: r.summary.trades, excluded: r.summary.excluded, extIn: r.summary.extIn, extOut: r.summary.extOut, replaced: m.replaced, auto,
+      settleBad: r.check.settle ? r.check.settle.bad.length : null, cashBad: r.check.cash ? r.check.cash.bad.map((c) => c.d) : null,
+    }].sort((p, q) => p.acctKey.localeCompare(q.acctKey) || (p.from || '').localeCompare(q.from || ''));
+    if (r.holdings) {
+      const prev = b.stmt[r.acctKey];
+      if (!prev || (prev.asOf || '') <= (r.to || '')) b.stmt[r.acctKey] = { asOf: r.to, holdings: r.holdings, cash: r.cash, holdTotal: r.holdTotal };
+    }
+  }
+  S.brokerCache = null;
+}
+const brokerAnalysis = () => {
+  const b = S.store.broker;
+  const key = `${b.rows.length}|${b.files.length}|${Object.keys(b.flags).length}|${JSON.stringify(b.flags).length}`;
+  if (S.brokerCache?.key !== key) S.brokerCache = { key, a: analyzeBroker(b.rows, { flags: b.flags }) };
+  return S.brokerCache.a;
+};
+
 function saveSnapshot(b) {
   const st = S.store;
   const snap = { id: hashId(`${b.month}␟${b.exportedAt}`), month: b.month, exportedAt: b.exportedAt, source: b.name, accounts: b.parsed.accounts, holdings: b.parsed.holdings, loans: b.parsed.loans, insurance: b.parsed.insurance };
@@ -856,7 +928,7 @@ async function checkDriveSources({ quiet = false } = {}) {
   pr.applied ||= {};
   const done = [];
   try {
-    Sync.set('busy', '드라이브에서 새 가계부·뱅샐 파일 확인 중…');
+    Sync.set('busy', '드라이브에서 새 가계부·뱅샐·증권사 파일 확인 중…');
     const mm = await Drive.latestMoneyManagerBackup();
     if (mm && pr.applied.mm?.modifiedTime !== mm.modifiedTime) {
       const r = parseMoneyManagerBackup(await Drive.bytes(mm.id), mm.name);
@@ -885,9 +957,20 @@ async function checkDriveSources({ quiet = false } = {}) {
         done.push('뱅샐 파일은 비밀번호 입력 필요(설정 화면)');
       }
     }
+    const pdfs = (await Drive.brokerPdfs()).filter((f) => (pr.applied.pdf ||= {})[f.id] !== f.modifiedTime);
+    if (pdfs.length) {
+      const items = [];
+      for (const f of pdfs.reverse()) items.push({ name: f.name, buffer: await Drive.bytes(f.id), origin: `구글드라이브 · ${fmtTime(f.modifiedTime)} 저장`, driveMeta: { id: f.id, modifiedTime: f.modifiedTime } });
+      const res = await ingestPdfs(items, { auto: true });
+      for (const x of res.saved) { pr.applied.pdf[x.driveMeta.id] = x.driveMeta.modifiedTime; done.push(`${BROKERS[x.r.broker]} ${x.r.from?.slice(0, 7) || ''}~${x.r.to?.slice(0, 7) || ''} ${nf.format(x.r.rows.length)}건`); }
+      for (const x of res.rest) {
+        if (x.needPassword) done.push(`${x.name}: 비밀번호 입력 필요(설정 화면)`);
+        else { pr.applied.pdf[x.driveMeta.id] = x.driveMeta.modifiedTime; done.push(`${x.name}: ${x.error}`); }
+      }
+    }
     await DB.set(kP(), pr);
     if (done.length) { await persist(); S.ui.month = null; toast(`드라이브에서 반영: ${done.join(' · ')}`, 'ok'); renderApp(); }
-    else { Sync.set(Sync.connected() ? 'ok' : 'off'); if (!quiet) toast('드라이브에 새 가계부·뱅샐 파일이 없습니다.'); }
+    else { Sync.set(Sync.connected() ? 'ok' : 'off'); if (!quiet) toast('드라이브에 새 가계부·뱅샐·증권사 파일이 없습니다.'); }
   } catch (e) { Sync.set(Sync.connected() ? 'error' : 'off', e.message); toast(e.message || '드라이브 파일 확인 실패', 'error'); }
 }
 
@@ -924,6 +1007,7 @@ function ingestCard() {
       </ul>
       <div class="row"><button class="primary" id="imp-ok" ${p.plan.incomingCount ? '' : 'disabled'}>저장</button><button class="ghost" id="imp-cancel">취소</button></div>` : ''}
     </div>` : '';
+  const brHtml = brokerPendingHtml();
   return `<section class="card ${Sync.viewOnly() ? 'hidden' : ''}" id="ingest">
     <h2>데이터 넣기 <span class="muted small">매달 한 번</span></h2>
     <div class="ingest-grid">
@@ -937,17 +1021,49 @@ function ingestCard() {
         <p class="muted small">뱅크샐러드 <b>설정 → 데이터 내보내기 → 파일로 받기</b>로 받은 ZIP을 구글드라이브에 저장해 두면 버튼으로, 아니면 아래에 끌어다 놓으세요. 기간은 아무거나 괜찮고 <b>내보낸 날</b> 기준 잔액이 저장됩니다.</p>
         <div class="row"><button id="bs-drive">드라이브에서 최신 파일 가져오기</button></div>${last(pr.lastBs)}
       </div>
+      <div class="src">
+        <h3>③ 증권사 거래내역 PDF <span class="muted small">매매·실현손익</span></h3>
+        <p class="muted small">월초에 증권사에서 <b>지난달 거래내역 PDF</b>(키움: 잔고 및 거래 명세서 / 미래에셋: 거래내역서)를 받아 <b>셀프자산관리 폴더</b> 또는 편한가계부 백업·뱅샐 파일이 있는 폴더에 올리세요. 비밀번호는 앱에서 한 번 입력하면 기억합니다.</p>
+        <div class="row"><button id="pdf-drive">드라이브에서 새 PDF 가져오기</button></div>${st.broker.files.length ? `<span class="muted small">반영된 파일 ${st.broker.files.length}개 · 마지막 ${esc(st.broker.files.reduce((m, f) => (f.at > m.at ? f : m)).name)}</span>` : ''}
+      </div>
     </div>
     <label class="drop" id="drop">
-      <input type="file" id="file" accept=".xlsx,.mmbak,.zip" multiple hidden>
+      <input type="file" id="file" accept=".xlsx,.mmbak,.zip,.pdf" multiple hidden>
       <b>파일을 끌어다 놓거나 눌러서 선택</b>
-      <span class="muted">편한가계부 백업(.mmbak)·엑셀(.xlsx), 뱅크샐러드 ZIP을 자동으로 구분합니다. 파일은 이 기기 안에서만 읽고 따로 보관하지 않습니다.</span>
+      <span class="muted">편한가계부 백업(.mmbak)·엑셀(.xlsx), 뱅크샐러드 ZIP, 증권사 거래내역 PDF를 자동으로 구분합니다. 파일은 이 기기 안에서만 읽고 원본은 보관하지 않습니다.</span>
     </label>
-    ${bsHtml}${txHtml}
+    ${bsHtml}${txHtml}${brHtml}
     <div class="row mt-s"><button id="src-check">드라이브 새 파일 확인·반영</button>
-      <label class="check inline"><input type="checkbox" id="auto-src" ${pr.autoSources !== false ? 'checked' : ''}> 동기화할 때 드라이브의 새 편한가계부 백업·뱅샐 파일을 자동 반영</label></div>
+      <label class="check inline"><input type="checkbox" id="auto-src" ${pr.autoSources !== false ? 'checked' : ''}> 동기화할 때 드라이브의 새 편한가계부 백업·뱅샐·증권사 PDF를 자동 반영</label></div>
+    ${st.settings.pdfPassword ? '<p class="muted small">증권사 PDF 비밀번호를 기억하고 있습니다(PIN으로 암호화 보관). <button class="link" id="pdf-forget">잊기</button></p>' : ''}
     ${st.settings.bsPassword ? '<p class="muted small">뱅크샐러드 비밀번호를 기억하고 있습니다(자동 반영에 사용). <button class="link" id="bs-forget">잊기</button></p>' : '<p class="muted small">자동 반영하려면 뱅샐 파일을 한 번 열 때 "비밀번호 기억"을 체크하세요.</p>'}
   </section>`;
+}
+function brokerPendingHtml() {
+  const list = S.pendingBroker || [];
+  if (!list.length) return '';
+  const needPw = list.filter((x) => x.needPassword);
+  const ok = list.filter((x) => x.ok), bad = list.filter((x) => !x.ok && !x.needPassword);
+  const period = (r) => `${r.from || '?'} ~ ${r.to || '?'}`;
+  const checkTxt = (r) => {
+    const out = [];
+    if (r.check.settle) out.push(r.check.settle.bad.length ? `<span class="warn">결제 기록 불일치 ${r.check.settle.bad.length}일</span>` : `결제 기록 ${r.check.settle.days}일 일치`);
+    if (r.check.cash) out.push(r.check.cash.bad.length ? `<span class="warn">예수금 흐름 차이 ${r.check.cash.bad.length}일(${r.check.cash.bad.slice(0, 3).map((c) => c.d.slice(5)).join(', ')})</span>` : `예수금 흐름 ${r.check.cash.days}일 일치`);
+    if (r.holdings) out.push(`명세서 보유 종목 ${r.holdings.length}개`);
+    return out.join(' · ');
+  };
+  return `<div class="preview" id="pdf-preview"><h3>증권사 PDF 미리보기</h3>
+    ${needPw.length ? `<form id="pdf-pw" class="inline-form"><label>PDF 비밀번호 (${needPw.map((x) => esc(x.name)).join(', ')})${needPw.some((x) => x.wrong) ? ' <span class="neg small">틀렸습니다</span>' : ''}<input name="pw" type="password" required autocomplete="off" inputmode="numeric"></label>
+      <label class="check inline"><input type="checkbox" name="keep" checked> 기억 (PIN으로 암호화해 보관, 자동 반영에 사용)</label><button class="primary">열기</button></form>` : ''}
+    ${ok.length ? `<div class="scroll"><table class="tbl"><thead><tr><th>파일</th><th>양식·계좌</th><th>기간</th><th class="r">거래</th><th class="r">매매</th><th class="r">집계 제외</th><th class="r">외부 입금</th><th class="r">외부 출금</th><th>검증</th></tr></thead><tbody>
+      ${ok.map((x) => `<tr><td>${esc(x.name)}<div class="muted small">${esc(x.origin)}</div></td><td>${esc(FORMATS[x.r.format])}<div class="muted small">${esc(BROKERS[x.r.broker])} ${esc(x.r.acct)}</div></td><td class="nowrap">${period(x.r)}</td>
+        <td class="r">${nf.format(x.r.rows.length)}</td><td class="r">${nf.format(x.r.summary.trades)}</td><td class="r">${nf.format(x.r.summary.excluded)}</td><td class="r nowrap">${won(x.r.summary.extIn)}</td><td class="r nowrap">${won(x.r.summary.extOut)}</td><td class="small">${checkTxt(x.r)}</td></tr>`).join('')}
+      </tbody></table></div>
+      <ul class="plan muted small"><li>같은 계좌의 같은 기간 거래는 새 파일 내용으로 바꿉니다(중복 없음).</li><li>집계 제외: 미래에셋 결제 기록(매매와 같은 금액이 한 번 더 적힘)·키움 원화대용(미국주식 주문용 내부 처리).</li>
+      ${ok.some((x) => x.r.summary.guess) ? '<li>출처가 적혀 있지 않은 입금(키움)은 <b>외부 입금</b>으로 봅니다. 투자 → 증권사 실적에서 바꿀 수 있습니다.</li>' : ''}</ul>
+      <div class="row"><button class="primary" id="pdf-ok">저장</button><button class="ghost" id="pdf-cancel">취소</button></div>` : `<div class="row"><button class="ghost" id="pdf-cancel">닫기</button></div>`}
+    ${bad.map((x) => `<p class="neg small">${esc(x.name)}: ${esc(x.error)}${x.sample ? `<br><span class="muted">첫 줄: ${esc(x.sample.slice(0, 120))}</span><br><span class="muted">새 증권사 양식이면 이 PDF로 읽기 기능을 추가할 수 있습니다.</span>` : ''}</p>`).join('')}
+  </div>`;
 }
 function bindIngest() {
   const st = S.store;
@@ -1000,6 +1116,41 @@ function bindIngest() {
     } catch (err) { toast(err.message || '열지 못했습니다.', 'error'); pw.pw.select(); }
   };
   if ($('#bs-forget')) $('#bs-forget').onclick = async () => { delete st.settings.bsPassword; await persist(); renderApp(); };
+  if ($('#pdf-forget')) $('#pdf-forget').onclick = async () => { delete st.settings.pdfPassword; await persist(); renderApp(); };
+  $('#pdf-drive').onclick = () => withDrive(async () => {
+    toast('드라이브에서 증권사 PDF를 찾는 중…');
+    const files = await Drive.brokerPdfs();
+    const fresh = files.filter((f) => (S.profile.applied?.pdf || {})[f.id] !== f.modifiedTime);
+    if (!files.length) return toast('셀프자산관리 폴더(또는 편한가계부 백업·뱅샐 폴더)에 PDF가 없습니다.', 'error');
+    const pick = fresh.length ? fresh : files.slice(0, 1);
+    const items = [];
+    for (const f of pick.reverse()) items.push({ name: f.name, buffer: await Drive.bytes(f.id), origin: `구글드라이브 · ${fmtTime(f.modifiedTime)} 저장`, driveMeta: { id: f.id, modifiedTime: f.modifiedTime } });
+    await ingestPdfs(items);
+    renderApp(); $('#pdf-preview')?.scrollIntoView({ block: 'start' });
+  }, { read: true });
+  const ppw = $('#pdf-pw');
+  if (ppw) ppw.onsubmit = async (e) => {
+    e.preventDefault();
+    const pw = ppw.pw.value, keep = ppw.keep.checked;
+    const waiting = S.pendingBroker.filter((x) => x.needPassword);
+    S.pendingBroker = S.pendingBroker.filter((x) => !x.needPassword);
+    toast('PDF 읽는 중…');
+    await ingestPdfs(waiting.map((x) => ({ name: x.name, buffer: x.buffer, origin: x.origin, driveMeta: x.driveMeta, password: pw })));
+    if (keep && S.pendingBroker.some((x) => x.ok)) { st.settings.pdfPassword = pw; await persist(); }
+    renderApp(); $('#pdf-preview')?.scrollIntoView({ block: 'start' });
+  };
+  if ($('#pdf-cancel')) $('#pdf-cancel').onclick = () => { S.pendingBroker = null; renderApp(); };
+  if ($('#pdf-ok')) $('#pdf-ok').onclick = async () => {
+    const ok = S.pendingBroker.filter((x) => x.ok);
+    saveBrokerFiles(ok);
+    for (const x of ok) if (x.driveMeta) ((S.profile.applied ||= {}).pdf ||= {})[x.driveMeta.id] = x.driveMeta.modifiedTime;
+    await DB.set(kP(), S.profile);
+    await persist();
+    S.pendingBroker = S.pendingBroker.filter((x) => !x.ok);
+    toast(`증권사 거래 ${nf.format(ok.reduce((n, x) => n + x.r.rows.length, 0))}건을 반영했습니다.`, 'ok');
+    if (!S.pendingBroker.length) { S.pendingBroker = null; go('invest', 'broker'); return; }
+    renderApp();
+  };
   if ($('#bs-month')) $('#bs-month').onchange = (e) => { if (e.target.value) { S.pendingBs.month = e.target.value; renderApp(); } };
   if ($('#bs-ok')) $('#bs-ok').onclick = async () => {
     const b = S.pendingBs;

@@ -155,8 +155,9 @@ function cashAccounts(el) {
 
 // ───────── 투자 ─────────
 function viewInvestTab(main, months) {
-  const { cur, el } = tabShell(main, 'invest', '투자', [['now', '현황'], ['trend', '추이·성과'], ['market', '시장 지표']]);
-  if (cur === 'now') { viewInvest(el, months); el.insertAdjacentHTML('beforeend', `${linkRow('stockKR', '국내')}${linkRow('stockUS', '해외')}${linkRow('coin', '코인')}`); }
+  const { cur, el } = tabShell(main, 'invest', '투자', [['now', '현황'], ['broker', '증권사 실적'], ['trend', '추이·성과'], ['market', '시장 지표']]);
+  if (cur === 'broker') viewBroker(el);
+  else if (cur === 'now') { viewInvest(el, months); el.insertAdjacentHTML('beforeend', `${linkRow('stockKR', '국내')}${linkRow('stockUS', '해외')}${linkRow('coin', '코인')}`); }
   else if (cur === 'trend') investTrend(el);
   else {
     el.innerHTML = `${marketCard(['국내', '미국'], '주식 지수', 330)}${marketCard(['코인', '환율', '원자재'], '코인·환율·원자재', 480)}
@@ -500,3 +501,137 @@ function viewCheck(main) {
 }
 
 const propKey2 = (s) => String(s || '').replace(/\s+/g, '');
+
+// ───────── 투자 · 증권사 실적 (증권사 거래내역 PDF) ─────────
+/** 월별 손익 막대(양수·음수) + 누적 선 */
+function pnlBars(labels, values) {
+  const narrow = window.innerWidth < 860;
+  const W = narrow ? 400 : 760, H = narrow ? 210 : 250, L = narrow ? 54 : 64, R = 10, T = 14, B = 30;
+  const cum = []; values.reduce((s, v, i) => (cum[i] = s + v), 0);
+  const all = [...values, ...cum, 0];
+  let lo = Math.min(...all), hi = Math.max(...all);
+  if (hi === lo) hi = lo + 1;
+  const step = niceStep(hi - lo);
+  lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+  const y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const gw = (W - L - R) / Math.max(1, labels.length), bw = Math.min(28, gw * 0.62);
+  let g = '';
+  for (let v = lo; v <= hi + 1e-6; v += step) g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" class="grid"/><text x="${L - 8}" y="${y(v) + 4}" class="tick" text-anchor="end">${man(v)}</text>`;
+  g += `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--line)" stroke-width="1.5"/>`;
+  const every = Math.ceil(labels.length / (narrow ? 6 : 12));
+  labels.forEach((lab, i) => {
+    const cx = L + gw * i + gw / 2, v = values[i] || 0;
+    g += `<rect x="${cx - bw / 2}" y="${Math.min(y(v), y(0))}" width="${bw}" height="${Math.max(1, Math.abs(y(v) - y(0)))}" rx="3" fill="${v < 0 ? 'var(--c-expense)' : 'var(--c-income)'}"><title>${esc(lab)} 실현손익 ${won(v)} · 누적 ${won(cum[i])}</title></rect>`;
+    if (i % every === 0 || i === labels.length - 1) g += `<text x="${cx}" y="${H - 10}" class="tick" text-anchor="middle">${esc(lab)}</text>`;
+  });
+  if (labels.length > 1) g += `<polyline fill="none" stroke="var(--c-accent)" stroke-width="2" points="${cum.map((v, i) => `${L + gw * i + gw / 2},${y(v)}`).join(' ')}"/>`;
+  return `<div class="legend"><span><i style="background:var(--c-income)"></i>월 실현손익(이익)</span><span><i style="background:var(--c-expense)"></i>(손실)</span>${labels.length > 1 ? '<span><i style="background:var(--c-accent)"></i>누적</span>' : ''}</div><svg viewBox="0 0 ${W} ${H}" class="chart" role="img">${g}</svg>`;
+}
+const mw = (v) => (Math.abs(v) < 1e5 ? won(v) : `${man(v)}원`);
+/** 표가 길면 앞부분만 보이고 나머지는 펼쳐 보기 */
+const foldRows = (rows, head, n = 15) => rows.length <= n ? rows.join('') : `${rows.slice(0, n).join('')}<tr><td colspan="${head}" class="l"><details><summary class="small">나머지 ${rows.length - n}개 보기</summary><table class="tbl num"><tbody>${rows.slice(n).join('')}</tbody></table></details></td></tr>`;
+const brAcctName = (k) => { const [br, m] = k.split(':'); return `${BROKERS[br] || br} ${m}`; };
+const sumAgg = (list) => list.reduce((t, a) => { for (const k of ['buy', 'sell', 'realized', 'fee', 'tax', 'div', 'int', 'wht', 'inExt', 'outExt', 'inInt', 'outInt', 'trades', 'uncovered']) t[k] = (t[k] || 0) + (a[k] || 0); for (const [c, o] of Object.entries(a.fx || {})) { t.fx[c] ||= { realized: 0, div: 0 }; t.fx[c].realized += o.realized; t.fx[c].div += o.div; } return t; }, { fx: {} });
+
+function viewBroker(el) {
+  const st = S.store, b = st.broker;
+  if (!b.rows.length) {
+    el.innerHTML = `<section class="card"><h2>증권사 거래내역이 아직 없습니다</h2>
+      <p class="muted">월초에 증권사에서 <b>지난달 거래내역 PDF</b>를 받아 구글드라이브의 <b>셀프자산관리 폴더</b>(또는 편한가계부 백업·뱅샐 파일이 있는 폴더)에 올리면, 동기화할 때 자동으로 읽어 실현손익·수수료·세금·배당·입출금을 월별로 정리합니다.</p>
+      <ul class="plan small"><li><b>키움증권</b>: 영웅문·홈페이지 → 잔고 및 거래 명세서(PDF)</li><li><b>미래에셋증권</b>: 홈페이지 → 거래내역서(증명서, PDF)</li><li>처음 한 번은 1년치를 받아 두면 그 뒤로는 매달 지난달만 올리면 됩니다.</li></ul>
+      <button class="primary" id="br-go-data">데이터 화면으로</button></section>`;
+    $('#br-go-data').onclick = () => go('data');
+    return;
+  }
+  const A = brokerAnalysis();
+  const years = Object.keys(A.years).sort();
+  const ySel = S.ui.brYear === 'all' || years.includes(S.ui.brYear) ? S.ui.brYear : years.at(-1);
+  S.ui.brYear = ySel;
+  const accts = Object.keys(A.accts).sort();
+  const aSel = accts.includes(S.ui.brAcct) ? S.ui.brAcct : 'all';
+  const inY = (d) => ySel === 'all' || d.startsWith(ySel);
+  const src = aSel === 'all' ? A.months : A.accts[aSel].months;
+  const months = Object.keys(src).sort().filter(inY);
+  const T = sumAgg(months.map((m) => src[m]));
+  const cost = T.fee + T.tax;
+  const netIn = T.inExt - T.outExt;
+  const perAcct = accts.filter((k) => aSel === 'all' || k === aSel);
+  // 종목별 실현손익(선택 연도)
+  const stocks = perAcct.flatMap((k) => A.accts[k].stocks.map((s) => ({ ...s, acct: k, v: ySel === 'all' ? s.realized : s.byYear[ySel] || 0 }))).filter((s) => Math.abs(s.v) >= 1 && s.cur === 'KRW');
+  const top = [...stocks].sort((p, q) => q.v - p.v).slice(0, 8), worst = [...stocks].sort((p, q) => p.v - q.v).filter((s) => s.v < 0).slice(0, 8);
+  // 보유 종목(거래로 계산) + 뱅샐 최신 평가액 매칭
+  const snap = st.snapshots.at(-1);
+  const bsVal = (p, acct) => {
+    if (!snap?.holdings?.length) return null;
+    const br = acct.startsWith('kiwoom') ? /키움/ : acct.startsWith('mirae') ? /미래/ : /./;
+    const hit = snap.holdings.filter((h) => normName(h.name) === normName(p.name) && br.test(h.broker || ''));
+    return hit.length ? hit.reduce((s, h) => s + (h.value || 0), 0) : null;
+  };
+  const pos = perAcct.flatMap((k) => A.accts[k].positions.map((p) => ({ ...p, acct: k, value: bsVal(p, k) })));
+  const posCost = pos.filter((p) => p.cur === 'KRW').reduce((s, p) => s + p.cost, 0);
+  const matched = pos.filter((p) => p.value != null);
+  // 입출금
+  const flows = b.rows.filter((x) => (x.t === 'IN' || x.t === 'OUT') && inY(x.d) && (aSel === 'all' || x.acct === aSel));
+  const uncovered = perAcct.flatMap((k) => A.accts[k].uncovered.filter((u) => inY(u.d)).map((u) => ({ ...u, acct: k })));
+  const fxDiv = T.fx.USD?.div || 0;
+  const scopeOf = (x) => b.flags[x.id] || x.scope;
+
+  el.innerHTML = `
+  <div class="row wrap mb-s"><div class="seg wrap" id="br-year">${years.map((y) => `<button data-y="${y}" class="${y === ySel ? 'on' : ''}">${y}년</button>`).join('')}<button data-y="all" class="${ySel === 'all' ? 'on' : ''}">전체</button></div>
+    <select id="br-acct"><option value="all">모든 계좌</option>${accts.map((k) => `<option value="${k}" ${k === aSel ? 'selected' : ''}>${esc(brAcctName(k))}</option>`).join('')}</select></div>
+  <section class="kpis">
+    <div class="kpi"><div class="k-label">실현손익</div><div class="k-val ${T.realized < 0 ? 'neg' : 'pos'}">${T.realized > 0 ? '+' : ''}${mw(T.realized)}</div><span class="delta">수수료·거래세 뺀 금액 · 매매 ${nf.format(T.trades)}건</span></div>
+    <div class="kpi"><div class="k-label">거래 비용</div><div class="k-val">${mw(cost)}</div><span class="delta">수수료 ${mw(T.fee)} · 거래세 ${mw(T.tax)}${T.sell ? ` · 매도액의 ${((cost / T.sell) * 100).toFixed(2)}%` : ''}</span></div>
+    <div class="kpi"><div class="k-label">배당·이자 (세후)</div><div class="k-val">${mw(T.div + T.int)}</div><span class="delta">원천징수 ${mw(T.wht)}${fxDiv ? ` · 해외 배당 $${fxDiv.toFixed(2)}` : ''}</span></div>
+    <div class="kpi"><div class="k-label">외부 순입금</div><div class="k-val">${signMan(netIn)}원</div><span class="delta">은행 등에서 넣은 돈 ${man(T.inExt)} − 뺀 돈 ${man(T.outExt)}${T.inInt || T.outInt ? ` · 본인 계좌 간 이동 ${man(T.inInt - T.outInt)}(원금 아님)` : ''}</span></div>
+  </section>
+  <section class="card"><h2>월별 실현손익 ${ySel === 'all' ? '' : `· ${ySel}년`}</h2>
+    ${months.length ? pnlBars(months.map((m) => m.slice(2).replace('-', '.')), months.map((m) => src[m].realized)) : '<p class="muted">선택한 기간에 거래가 없습니다.</p>'}
+    <div class="scroll mt-s"><table class="tbl num"><thead><tr><th>월</th><th>매수</th><th>매도</th><th>실현손익</th><th>수수료</th><th>거래세</th><th>배당·이자</th><th>외부 입금</th><th>외부 출금</th><th>계좌 간 이동</th></tr></thead>
+    <tbody>${[...months].reverse().map((m) => { const a = src[m]; return `<tr><td>${m}</td><td>${man(a.buy)}</td><td>${man(a.sell)}</td><td class="${a.realized < 0 ? 'neg' : 'pos'}">${signMan(a.realized)}</td><td>${nf.format(Math.round(a.fee))}</td><td>${nf.format(Math.round(a.tax))}</td><td>${nf.format(Math.round(a.div + a.int))}</td><td>${a.inExt ? man(a.inExt) : '-'}</td><td>${a.outExt ? man(a.outExt) : '-'}</td><td>${a.inInt || a.outInt ? signMan(a.inInt - a.outInt) : '-'}</td></tr>`; }).join('')}
+    <tr class="total"><td>합계</td><td>${man(T.buy)}</td><td>${man(T.sell)}</td><td class="${T.realized < 0 ? 'neg' : 'pos'}">${signMan(T.realized)}</td><td>${nf.format(Math.round(T.fee))}</td><td>${nf.format(Math.round(T.tax))}</td><td>${nf.format(Math.round(T.div + T.int))}</td><td>${man(T.inExt)}</td><td>${man(T.outExt)}</td><td>${signMan(T.inInt - T.outInt)}</td></tr></tbody></table></div>
+    <p class="muted small">실현손익은 계좌·종목별 <b>이동평균 매입단가</b>로 계산합니다(키움 일별 실현손익과 같은 방식). 매수 수수료는 원가에, 매도 수수료·거래세는 매도 금액에서 뺍니다. 평가손익(미실현)은 아래 보유 종목에서 봅니다.</p>
+  </section>
+  <div class="grid2">
+    <section class="card"><h2>종목별 실현손익 · 이익 상위</h2>${top.length ? `<table class="tbl num"><tbody>${top.map((s) => `<tr><td class="l">${esc(s.name)}${aSel === 'all' && accts.length > 1 ? ` <span class="muted small">${esc(BROKERS[s.acct.split(':')[0]] || '')}</span>` : ''}</td><td class="pos">${signMan(s.v)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">없음</p>'}</section>
+    <section class="card"><h2>종목별 실현손익 · 손실 상위</h2>${worst.length ? `<table class="tbl num"><tbody>${worst.map((s) => `<tr><td class="l">${esc(s.name)}${aSel === 'all' && accts.length > 1 ? ` <span class="muted small">${esc(BROKERS[s.acct.split(':')[0]] || '')}</span>` : ''}</td><td class="neg">${signMan(s.v)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">손실 종목 없음</p>'}</section>
+  </div>
+  <section class="card"><h2>보유 종목 · 거래내역 기준 평단 <span class="muted small">${pos.length}종목 · 원가 ${man(posCost)}원</span></h2>
+    ${pos.length ? `<div class="scroll"><table class="tbl num"><thead><tr><th class="l">종목</th><th class="l">계좌</th><th>수량</th><th>평균 단가</th><th>매입 원가</th><th>뱅샐 평가액</th><th>평가손익</th></tr></thead><tbody>
+    ${foldRows(pos.map((p) => `<tr><td class="l">${esc(p.name)}</td><td class="l small">${esc(brAcctName(p.acct))}</td><td>${nf.format(p.qty)}</td><td>${nf.format(Math.round(p.avg))}</td><td>${nf.format(Math.round(p.cost))}</td><td>${p.value == null ? '-' : nf.format(Math.round(p.value))}</td><td class="${p.value != null && p.value < p.cost ? 'neg' : 'pos'}">${p.value == null ? '-' : `${signMan(p.value - p.cost)} (${signPct((p.value / p.cost - 1) * 100)})`}</td></tr>`), 7)}</tbody></table></div>
+    <p class="muted small">평단은 거래내역 PDF로 계산한 값입니다. 평가액은 가장 최근 뱅샐 스냅샷(${snap ? esc(snap.month) : '없음'})에서 같은 증권사·종목명을 찾아 붙였습니다(${matched.length}/${pos.length}종목). 시점이 달라 참고용입니다.</p>` : '<p class="muted">거래내역상 남아 있는 종목이 없습니다.</p>'}
+  </section>
+  <section class="card"><h2>계좌별 데이터 상태</h2>
+    <div class="scroll"><table class="tbl"><thead><tr><th>계좌</th><th>반영 기간</th><th>파일</th><th>검증</th></tr></thead><tbody>
+    ${accts.map((k) => {
+      const a = A.accts[k], fs = b.files.filter((f) => f.acctKey === k), stmt = b.stmt[k];
+      const hc = stmt ? holdingsCheck(stmt.holdings, a.positions) : null;
+      const checks = [];
+      if (hc) checks.push(hc.diff.length ? `<span class="warn">명세서 보유 수량과 다른 종목 ${hc.diff.length}개 (${hc.diff.slice(0, 3).map((d) => esc(d.name)).join(', ')})</span>` : `명세서(${esc(stmt.asOf)}) 보유 ${hc.ok}종목 수량 일치`);
+      if (hc?.prior.length) checks.push(`<span class="muted">이전부터 보유(원가 없음): ${hc.prior.map((p) => esc(p.name)).join(', ')} → 뱅샐 잔고로 관리</span>`);
+      const sb = fs.filter((f) => f.settleBad), cb = fs.filter((f) => f.cashBad?.length);
+      if (fs.some((f) => f.settleBad != null)) checks.push(sb.length ? `<span class="warn">결제 기록 불일치 파일 ${sb.length}개</span>` : '매매·결제 기록 일치');
+      checks.push(cb.length ? `<span class="muted">예수금 흐름 차이 ${cb.reduce((n, f) => n + f.cashBad.length, 0)}일 (미수·외화 등)</span>` : '예수금 흐름 일치');
+      if (a.lastCash != null) checks.push(`마지막 예수금 ${won(a.lastCash)}`);
+      return `<tr><td class="nowrap">${esc(brAcctName(k))}</td><td class="nowrap">${a.first} ~ ${a.last}</td><td class="small">${fs.map((f) => `${esc(f.from || '')}~${esc(f.to || '')} <span class="muted">(${nf.format(f.count)}건)</span>`).join('<br>')}</td><td class="small">${checks.join('<br>')}</td></tr>`;
+    }).join('')}</tbody></table></div>
+  </section>
+  <section class="card"><h2>입출금 분류 <span class="muted small">${ySel === 'all' ? '전체' : `${ySel}년`} ${flows.length}건</span></h2>
+    <p class="muted small">은행 ↔ 증권계좌는 <b>외부</b>(투자원금), 본인 증권계좌끼리는 <b>내부 이동</b>(원금 아님)으로 셉니다. 출처가 없는 입금은 외부로 가정했으니 다르면 바꿔 주세요.</p>
+    ${flows.length ? `<div class="scroll"><table class="tbl"><thead><tr><th>날짜</th><th>계좌</th><th>구분</th><th class="r">금액</th><th>출처·근거</th><th>분류</th></tr></thead><tbody>
+    ${foldRows([...flows].reverse().map((x) => `<tr><td class="nowrap">${x.d}</td><td class="small nowrap">${esc(brAcctName(x.acct))}</td><td>${esc(x.k)}</td><td class="r nowrap">${x.t === 'OUT' ? '−' : '+'}${won(x.a)}</td><td class="small">${esc(x.why || x.cp || '')}</td>
+      <td><select data-flag="${x.id}" ${Sync.viewOnly() ? 'disabled' : ''}><option value="ext" ${scopeOf(x) === 'ext' ? 'selected' : ''}>외부(원금)</option><option value="int" ${scopeOf(x) === 'int' ? 'selected' : ''}>내부 이동</option><option value="skip" ${b.flags[x.id] === 'skip' ? 'selected' : ''}>집계 제외</option></select></td></tr>`), 6, 12)}</tbody></table></div>` : '<p class="muted">입출금이 없습니다.</p>'}
+  </section>
+  ${uncovered.length ? `<section class="card"><h2>매입 원가가 없는 매도 ${uncovered.length}건</h2><p class="muted small">반영된 거래내역 이전에 산 주식을 판 경우입니다. 이전 보유분은 뱅샐 잔고 기준으로 보기로 해서 실현손익에서 빼고, 매도 금액만 표시합니다.</p>
+    <table class="tbl num"><tbody>${uncovered.slice(0, 30).map((u) => `<tr><td class="l">${u.d}</td><td class="l">${esc(u.name)}</td><td>${nf.format(u.qty)}주</td><td>${won(u.proceeds)}</td></tr>`).join('')}</tbody></table></section>` : ''}`;
+  $('#br-year').onclick = (e) => { const t = e.target.closest('[data-y]'); if (t) { S.ui.brYear = t.dataset.y; renderApp(); } };
+  $('#br-acct').onchange = (e) => { S.ui.brAcct = e.target.value; renderApp(); };
+  el.querySelectorAll('[data-flag]').forEach((s) => {
+    s.onchange = async () => {
+      const row = b.rows.find((x) => x.id === s.dataset.flag);
+      if (s.value === row.scope) delete b.flags[row.id]; else b.flags[row.id] = s.value;
+      S.brokerCache = null;
+      await persist(); renderApp();
+    };
+  });
+}

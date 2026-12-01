@@ -7,6 +7,7 @@ from playwright.sync_api import sync_playwright
 OUT = sys.argv[1]; PORT = sys.argv[2] if len(sys.argv) > 2 else '8766'
 FIX = os.path.join(OUT, 'fixtures')
 subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), 'formats.py'), FIX], check=True, stdout=subprocess.DEVNULL)
+subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), 'pdf_fixture.py'), FIX], check=True, stdout=subprocess.DEVNULL)
 FILES = {
     'mm1': {'name': 'MMGP(26-11-29-194753).mmbak', 'mimeType': 'application/vnd.com.realbyteapps.moneymanager', 'modifiedTime': '2026-11-29T10:47:55Z', 'path': os.path.join(FIX, 'MMGP(test).mmbak')},
     'bs1': {'name': '홍길동_2025-01-01~2025-12-31.zip', 'mimeType': 'application/zip', 'modifiedTime': '2026-11-29T10:40:00Z', 'path': os.path.join(FIX, 'bs.zip')},
@@ -18,8 +19,10 @@ def handle(route, request):
     m = re.match(r'^/drive/v3/files/?([^/]*)$', path)
     if m and not m.group(1):
         qs = unquote(q['q'][0]); seen.append(qs)
-        hits = [dict(id=k, name=v['name'], mimeType=v['mimeType'], modifiedTime=v['modifiedTime']) for k, v in FILES.items()
-                if ('moneymanager' in qs and k.startswith('mm')) or ('zip' in qs and k.startswith('bs'))]
+        if 'google-apps.folder' in qs: return route.fulfill(status=200, content_type='application/json', body=json.dumps({'files': [{'id': 'fold-app'}]}))
+        hits = [dict(id=k, name=v['name'], mimeType=v['mimeType'], modifiedTime=v['modifiedTime'], parents=v.get('parents', ['fold-mm'])) for k, v in FILES.items()
+                if ('moneymanager' in qs and k.startswith('mm')) or ('zip' in qs and k.startswith('bs'))
+                or ('application/pdf' in qs and k.startswith('pdf') and any(f"'{pp}' in parents" in qs for pp in v['parents']))]
         return route.fulfill(status=200, content_type='application/json', body=json.dumps({'files': hits}))
     if m and q.get('alt') == ['media']:
         return route.fulfill(status=200, content_type='application/octet-stream', body=open(FILES[m.group(1)]['path'], 'rb').read())
@@ -57,6 +60,19 @@ with sync_playwright() as pw:
     FILES['mm1']['modifiedTime'] = '2026-12-31T10:00:00Z'; FILES['bs1']['modifiedTime'] = '2026-12-31T10:00:00Z'
     p.click('#src-check'); p.wait_for_timeout(1500)
     print('6) 새 백업·ZIP 자동 반영:', p.inner_text('#toasts').split('\n')[-1])
+    # 증권사 PDF: 셀프자산관리 폴더에 비밀번호 걸린 명세서 → 버튼으로 가져오기(비밀번호 입력·기억) → 자동 반영
+    FILES['pdf1'] = {'name': '잔고및거래명세서_202601.pdf', 'mimeType': 'application/pdf', 'modifiedTime': '2026-12-31T11:00:00Z', 'path': os.path.join(FIX, 'kiwoom_b_enc.pdf'), 'parents': ['fold-app']}
+    FILES['pdf9'] = {'name': '다른폴더.pdf', 'mimeType': 'application/pdf', 'modifiedTime': '2026-12-31T11:00:00Z', 'path': os.path.join(FIX, 'kiwoom_b.pdf'), 'parents': ['elsewhere']}
+    p.click('#pdf-drive'); p.wait_for_selector('#pdf-pw', timeout=60000)
+    print('7) PDF 비밀번호 요청:', p.inner_text('#pdf-pw label').split('\n')[0])
+    p.fill('#pdf-pw input[name=pw]', '900101'); p.click('#pdf-pw button.primary'); p.wait_for_selector('#pdf-ok', timeout=60000)
+    print('   미리보기:', p.inner_text('#pdf-preview tbody').replace('\n', ' | ')[:160])
+    print('   다른 폴더 PDF는 안 봄:', '다른폴더' not in p.inner_text('#pdf-preview'))
+    p.click('#pdf-ok'); p.wait_for_selector('#br-year')
+    print('8) 증권사 실적:', p.inner_text('.kpis').split('\n')[1], '/', p.inner_text('.kpis').split('\n')[10])
+    FILES['pdf1']['modifiedTime'] = '2027-01-05T09:00:00Z'
+    p.click('nav button[data-view=data]'); p.click('#src-check'); p.wait_for_timeout(3000)
+    print('9) 기억한 비밀번호로 자동 반영:', p.inner_text('#toasts').split('\n')[-1])
     p.screenshot(path=f'{OUT}/drive_import.png', full_page=True)
     b.close()
 print('ERRORS:', errors or '없음')
