@@ -1,6 +1,6 @@
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.9.0';
+const APP_VERSION = '0.10.0';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><rect x="104" y="292" width="72" height="120" rx="20" fill="#f6f5f2" opacity=".55"/><rect x="220" y="220" width="72" height="192" rx="20" fill="#f6f5f2" opacity=".8"/><rect x="336" y="140" width="72" height="272" rx="20" fill="#f6f5f2"/><circle cx="372" cy="92" r="30" fill="#f2c14e"/></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -471,7 +471,7 @@ function renderApp() {
   if (!S.ui.month || !months.includes(S.ui.month)) S.ui.month = months.at(-1) || null;
   if (S.ui.spendMonth && !months.includes(S.ui.spendMonth)) S.ui.spendMonth = months.at(-1) || '';
   if (S.ui.spendMonth === null) S.ui.spendMonth = months.at(-1) || '';
-  const hasPane = (st.transactions.length || st.snapshots.length) && S.view !== 'home';
+  const hasPane = !!(st.transactions.length || st.snapshots.length || st.broker.rows.length);
   $('#root').innerHTML = `
   <div class="shell">
     <header class="topbar">
@@ -487,7 +487,7 @@ function renderApp() {
       </div>
     </header>
     <div class="body ${hasPane ? 'with-pane' : ''}">
-      ${hasPane ? `<aside class="pane">${summaryPane()}</aside>` : ''}
+      ${hasPane ? `<aside class="pane ${S.profile.paneOpen ? 'open' : ''}"><button class="pane-toggle" type="button"><span>${esc(TABS.find((t) => t.k === S.view)?.full || '')} 요약</span><i>▾</i></button><div class="pane-in">${summaryPane()}</div></aside>` : ''}
       <main id="main"></main>
     </div>
   </div>`;
@@ -510,113 +510,6 @@ function delta(cur, prev, { goodUp = true, isPct = false } = {}) {
   if (Math.abs(d) < 0.5) return '<span class="delta">전월과 같음</span>';
   const good = goodUp ? d > 0 : d < 0;
   return `<span class="delta ${good ? 'good' : 'bad'}">전월 대비 ${d > 0 ? '▲' : '▼'} ${isPct ? `${Math.abs(d).toFixed(1)}%p` : won(Math.abs(d))}</span>`;
-}
-
-// ───────── 홈 ─────────
-function homeAssetStrip() {
-  const list = snapSummaries();
-  if (!list.length) return '';
-  const { sum } = list.at(-1), prev = list.at(-2)?.sum;
-  const issues = findIssues();
-  const hi = issues.filter((i) => i.level !== 'info').length;
-  return `<section class="kpis small-kpis asset-strip">
-    <div class="kpi"><div class="k-label">순자산 <span class="muted">· ${monthLabel(sum.month)}</span></div><div class="k-val">${man(sum.net)}원</div>${prev ? `<span class="delta ${sum.net >= prev.net ? 'good' : 'bad'}">직전 대비 ${signMan(sum.net - prev.net)}</span>` : ''}</div>
-    <div class="kpi"><div class="k-label">주식 평가손익</div><div class="k-val ${sum.invest.gain < 0 ? 'neg' : 'pos'}">${signMan(sum.invest.gain)}원</div><span class="delta">${signPct(sum.invest.pct)} · 평가 ${man(sum.invest.value)}</span></div>
-    <div class="kpi"><div class="k-label">총부채</div><div class="k-val neg">${man(sum.debt)}원</div><span class="delta">유동자산 ${man(sum.liquid)}</span></div>
-    <div class="kpi clickable" id="go-outlook"><div class="k-label">점검 결과</div><div class="k-val ${hi ? 'warn' : ''}">${issues.length}건</div><span class="delta">${hi ? `주의 이상 ${hi}건 · 전망 화면 →` : '전망 화면 →'}</span></div>
-  </section>`;
-}
-function viewHome(main, months) {
-  if (!months.length) {
-    main.innerHTML = `<header class="page-head"><h1>홈</h1></header>${homeAssetStrip()}<section class="card"><p class="muted">편한가계부 데이터를 넣으면 수입·지출 분석이 나옵니다.</p><button class="primary" id="go-data">데이터 넣기</button></section>`;
-    $('#go-data').onclick = () => { S.view = 'data'; renderApp(); };
-    if ($('#go-outlook')) $('#go-outlook').onclick = () => { S.view = 'outlook'; renderApp(); };
-    return;
-  }
-  const flow = monthlyCashflow(S.store.transactions, S.store.flags);
-  const i = flow.findIndex((r) => r.month === S.ui.month);
-  const cur = flow[i], prev = flow[i - 1];
-  const inc = incomeByCategory(S.store.transactions, S.ui.month, S.store.flags);
-  const nonIncome = cur.nonIncome;
-  const saved = savingsByMonth(S.store.transactions, S.store.settings.savingsKeywords)[S.ui.month] || 0;
-  const vs = valuationSummary(S.store.valuations).at(-1);
-  const valCard = S.store.snapshots.length ? homeAssetStrip() : vs ? `<section class="kpis small-kpis">
-    <div class="kpi"><div class="k-label">부동산 평가액 <span class="muted">· ${vs.date}</span></div><div class="k-val">${man(vs.groups.부동산)}원</div></div>
-    <div class="kpi"><div class="k-label">주식 평가액</div><div class="k-val">${man(vs.groups.주식)}원</div></div>
-    <div class="kpi"><div class="k-label">가상자산 평가액</div><div class="k-val">${man(vs.groups.가상자산)}원</div></div>
-    <div class="kpi"><div class="k-label">시트상 부채</div><div class="k-val neg">${man(vs.debt)}원</div><button class="link" id="go-asset">자산 화면 →</button></div>
-  </section>` : '';
-  if (S.ui.incCat && !inc.some((c) => c.name === S.ui.incCat)) S.ui.incCat = null;
-  const incSubs = S.ui.incCat ? incomeBySub(S.store.transactions, S.ui.month, S.ui.incCat, S.store.flags) : [];
-  main.innerHTML = `
-  <header class="page-head"><h1>홈</h1>${monthSelect('m-home', months, S.ui.month)}</header>
-  <section class="kpis">
-    <div class="kpi"><div class="k-label">수입</div><div class="k-val">${won(cur.income)}</div>${delta(cur.income, prev?.income)}</div>
-    <div class="kpi"><div class="k-label">지출</div><div class="k-val">${won(cur.expense)}</div>${delta(cur.expense, prev?.expense, { goodUp: false })}</div>
-    <div class="kpi"><div class="k-label">저축 (수입 − 지출)</div><div class="k-val ${cur.saving < 0 ? 'neg' : ''}">${won(cur.saving)}</div>${delta(cur.saving, prev?.saving)}</div>
-    <div class="kpi"><div class="k-label">저축률</div><div class="k-val ${cur.savingRate < 10 ? 'warn' : ''}">${pct(cur.savingRate)}</div>${delta(cur.savingRate, prev?.savingRate, { isPct: true })}</div>
-  </section>
-  <p class="note">저축 구성: 저축·투자 계좌 납입 <b>${won(saved)}</b> / 기타 잔여 저축 <b>${won(cur.saving - saved)}</b> (납입액은 저축에 포함된 금액이며 따로 더하지 않음)${nonIncome ? ` · '소득 아님'으로 표시한 입금 ${won(nonIncome)}은 수입에서 뺐습니다` : ''}</p>
-  ${S.store.snapshots.length ? '' : valCard}
-  <section class="card">
-    <h2>월별 수입·지출 <span class="muted small">최근 12개월</span></h2>
-    ${(() => { const f = flow.slice(-12); return barChart({ labels: f.map((r) => `${+r.month.slice(5)}월`), series: [{ name: '수입', values: f.map((r) => r.income), color: 'var(--c-income)' }, { name: '지출', values: f.map((r) => r.expense), color: 'var(--c-expense)' }] }); })()}
-  </section>
-  <div class="grid2">
-    <section class="card">
-      <h2>월별 현금흐름</h2>
-      <div class="scroll"><table class="tbl num"><thead><tr><th>월</th><th>수입</th><th>지출</th><th>저축</th><th>저축률</th></tr></thead>
-      <tbody>${[...flow].reverse().map((r) => `<tr class="${r.month === S.ui.month ? 'sel' : ''}"><td class="nowrap">${r.month.replace('-', '.')}</td><td>${won(r.income)}</td><td>${won(r.expense)}</td><td class="${r.saving < 0 ? 'neg' : ''}">${won(r.saving)}</td><td class="${r.savingRate < 10 ? 'warn' : ''}">${pct(r.savingRate)}</td></tr>`).join('')}</tbody></table></div>
-    </section>
-    <section class="card">
-      <h2>${monthLabel(S.ui.month)} 수입 구성</h2>
-      ${inc.length ? `<div id="inc-bars">${hbars(inc, { active: S.ui.incCat })}</div><p class="muted small">분류를 누르면 소분류가 보입니다.</p>` : '<p class="muted">수입 내역이 없습니다.</p>'}
-      ${S.ui.incCat ? `<h3 class="mt">${esc(S.ui.incCat)} · 소분류</h3>${hbars(incSubs)}` : ''}
-      <h2 class="mt">${monthLabel(S.ui.month)} 지출 상위 분류</h2>
-      ${hbars(spendingByCategory(S.store.transactions, S.ui.month).slice(0, 5))}
-      <button class="link" id="go-spend">소비 화면에서 자세히 보기 →</button>
-    </section>
-  </div>`;
-  $('#m-home').onchange = (e) => { S.ui.month = e.target.value; renderApp(); };
-  $('#go-spend').onclick = () => { S.view = 'spend'; S.ui.spendMonth = S.ui.month; S.ui.cat = null; renderApp(); };
-  if ($('#go-asset')) $('#go-asset').onclick = () => { S.view = 'asset'; S.ui.assetMode = 'sheet'; renderApp(); };
-  if ($('#go-outlook')) $('#go-outlook').onclick = () => { S.view = 'outlook'; renderApp(); };
-  if ($('#inc-bars')) $('#inc-bars').onclick = (e) => { const b = e.target.closest('.hbar'); if (b) { S.ui.incCat = S.ui.incCat === b.dataset.name ? null : b.dataset.name; renderApp(); } };
-}
-
-// ───────── 소비 ─────────
-function viewSpend(main, months) {
-  const txs = S.store.transactions;
-  const m = S.ui.spendMonth || '';
-  const cats = spendingByCategory(txs, m);
-  if (!S.ui.cat || !cats.some((c) => c.name === S.ui.cat)) S.ui.cat = cats[0]?.name || null;
-  const cat = S.ui.cat;
-  const total = cats.reduce((s, c) => s + c.amount, 0);
-  const subs = cat ? spendingBySub(txs, m, cat) : [];
-  const trend = cat ? categoryTrend(txs, cat, months.slice(-12)) : [];
-  const avg = trend.length ? trend.reduce((s, r) => s + r.amount, 0) / trend.length : 0;
-  const merchants = cat ? topMerchants(txs, m, cat, 12) : [];
-  main.innerHTML = `
-  <header class="page-head"><h1>소비</h1>${monthSelect('m-spend', months, m, { all: true })}</header>
-  <p class="muted">${monthLabel(m)} 지출 합계 <b>${won(total)}</b>${m ? '' : ` · 월평균 ${won(total / Math.max(1, months.length))}`}. 분류를 누르면 오른쪽에 세부 내역이 나옵니다.</p>
-  <div class="grid2 wide-right">
-    <section class="card"><h2>분류별 지출</h2>${hbars(cats, { active: cat, total })}</section>
-    <section class="card">
-      ${cat ? `
-      <h2>${esc(cat)} · 최근 12개월 추이 <span class="muted small">월평균 ${won(avg)}</span></h2>
-      ${barChart({ labels: trend.map((r) => `${+r.month.slice(5)}월`), series: [{ name: cat, values: trend.map((r) => r.amount), color: 'var(--c-accent)' }], height: 220, compact: true })}
-      ${spendGuideNote(cat)}
-      <h2 class="mt">${esc(cat)} · 소분류</h2>${hbars(subs)}
-      <h2 class="mt">${esc(cat)} · 가맹점·내용 상위</h2>
-      <table class="tbl"><thead><tr><th>내용</th><th class="r">횟수</th><th class="r">금액</th></tr></thead>
-      <tbody>${merchants.map((x) => `<tr><td>${esc(x.name)}</td><td class="r">${x.count}</td><td class="r">${won(x.amount)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">지출 내역이 없습니다.</p>'}
-    </section>
-  </div>
-  ${spendTrendsHtml(months)}`;
-  $('#m-spend').onchange = (e) => { S.ui.spendMonth = e.target.value; renderApp(); };
-  main.querySelector('.hbars').onclick = (e) => { const b = e.target.closest('.hbar'); if (b) { S.ui.cat = b.dataset.name; renderApp(); } };
-  bindSpendTrends();
-  if ($('#go-guide')) $('#go-guide').onclick = (e) => { S.ui.gCat = e.target.dataset.g; go('check', 'guide'); };
 }
 
 // ───────── 자산 (평가액 시트 기준) ─────────

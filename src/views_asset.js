@@ -94,7 +94,7 @@ function modeTabs() {
   return `<div class="seg"><button data-mode="snap" class="${m === 'snap' ? 'on' : ''}">뱅샐 스냅샷</button><button data-mode="sheet" class="${m === 'sheet' ? 'on' : ''}">자산현황 시트</button></div>`;
 }
 function bindModeTabs() {
-  const seg = $('.seg');
+  const seg = document.querySelector('#main [data-mode]')?.closest('.seg');
   if (seg) seg.onclick = (e) => { const b = e.target.closest('[data-mode]'); if (b) { S.ui.assetMode = b.dataset.mode; renderApp(); } };
 }
 
@@ -104,11 +104,11 @@ function viewAsset(main, months, opts = {}) {
   if (!home && S.ui.assetMode === 'sheet' && S.store.valuations.length) { viewAssetSheet(main, months); $('#main .page-head').insertAdjacentHTML('beforeend', modeTabs()); bindModeTabs(); return; }
   const list = snapSummaries().map((x) => ({ ...x, sum: applyScope(x.sum) }));
   if (!list.length) return home ? viewHomeNoSnap(main, months) : noSnapshot(main, '자산');
-  const sel = snapSelect('snap-m', list);
   const shownGroups = BS_GROUPS.filter((g) => assetScope().groups.includes(g));
-  const idx = list.findIndex((x) => x.sum.month === S.ui.snapMonth);
-  const { snap, sum } = list[idx];
-  const prev = list[idx - 1]?.sum;
+  const { r, w } = netWorthPeriod(list, 'home');
+  const cur = w.end || list.at(-1);
+  const { snap, sum } = cur;
+  const prev = w.base && w.base !== cur ? w.base.sum : null;
   const fs = flowStats();
   const cover = fs.expense ? sum.liquid / fs.expense : null;
   const debtRatio = sum.assets ? (sum.debt / sum.assets) * 100 : 0;
@@ -116,45 +116,20 @@ function viewAsset(main, months, opts = {}) {
   const finTotal = finGroups.reduce((s, g) => s + sum.groups[g], 0);
   const loans = snap.loans || [];
   const mi = monthlyInterest(loans);
-
-  // 직전 스냅샷 대비 변화와 그 사이 가계부 저축
-  let change = '';
-  if (prev) {
-    const between = fs.flow.filter((r) => r.month > prev.month && r.month <= sum.month);
-    const saved = between.reduce((s, r) => s + r.saving, 0);
-    const dNet = sum.net - prev.net;
-    const rows = [...shownGroups.map((g) => ({ name: g, d: sum.groups[g] - prev.groups[g] })), ...(assetScope().debt ? [{ name: '부채(감소가 +)', d: prev.debt - sum.debt }] : [])].filter((r) => Math.abs(r.d) >= 1);
-    const max = Math.max(1, ...rows.map((r) => Math.abs(r.d)));
-    change = `<section class="card">
-      <h2>${sum.scoped ? '보기 범위' : '순자산'} 변화 분석 · ${monthLabel(prev.month)} → ${monthLabel(sum.month)}</h2>
-      <div class="kpis three">
-        <div class="kpi"><div class="k-label">순자산 증감</div><div class="k-val ${dNet < 0 ? 'neg' : 'pos'}">${signMan(dNet)}원</div></div>
-        <div class="kpi"><div class="k-label">가계부 저축 (수입−지출, ${between.length}개월)</div><div class="k-val">${signMan(saved)}원</div></div>
-        <div class="kpi"><div class="k-label">평가·기타 변동 (추정)</div><div class="k-val ${dNet - saved < 0 ? 'neg' : 'pos'}">${signMan(dNet - saved)}원</div><div class="delta">주가 변동, 부동산 시세 수정, 가계부 누락 등</div></div>
-      </div>
-      <div class="sbars">${rows.map((r) => `<div class="sbar"><span class="sb-name">${esc(r.name)}</span><span class="sb-track"><span class="sb-mid"></span><span class="sb-fill ${r.d < 0 ? 'neg' : 'pos'}" style="${r.d < 0 ? 'right:50%' : 'left:50%'};width:${(Math.abs(r.d) / max) * 50}%"></span></span><span class="sb-val ${r.d < 0 ? 'neg' : ''}">${signMan(r.d)}</span></div>`).join('')}</div>
-    </section>`;
-  }
-
-  const trend = list.length > 1 ? `
-    ${lineChart({ labels: list.map((x) => x.sum.month.slice(2).replace('-', '.')), series: [
-      { name: sum.scoped ? `순자산(${scopeLabel()})` : '순자산', values: list.map((x) => x.sum.net), color: 'var(--brand)', area: true },
-      { name: '금융자산(부동산·차량 제외)', values: list.map((x) => finGroups.reduce((s, g) => s + x.sum.groups[g], 0)), color: 'var(--c-accent)' },
-      { name: '부채', values: list.map((x) => x.sum.debt), color: 'var(--c-expense)', dash: true }] })}
-    <h3 class="mt">자산군 구성 변화</h3>${stackBars(list.map((x) => x.sum.month.slice(2).replace('-', '.')), list.map((x) => x.sum.groups), shownGroups)}`
-    : `<p class="muted">스냅샷이 ${monthLabel(sum.month)} 하나라 추이는 다음 달 데이터부터 그려집니다. 매달 같은 시점에 뱅크샐러드 파일을 넣어 주세요.</p>${stackBars([sum.month.slice(2).replace('-', '.')], [sum.groups], shownGroups)}`;
-
+  const trend = netWorthTrendHtml(r, w, shownGroups);
+  const change = netWorthChangeHtml(r, w, shownGroups);
   const loanRows = loans.map((l) => {
     const d = l.maturity ? dday(l.maturity) : null;
     return `<tr><td>${esc(l.name)}<div class="muted small">${esc(l.lender)} · ${esc(l.kind)}</div></td><td class="r nowrap">${won(l.balance)}</td><td class="r nowrap">${l.rate == null ? '-' : `${l.rate}%`}</td><td class="r nowrap">${won((l.balance * (l.rate || 0)) / 1200)}</td><td class="nowrap">${l.maturity || '-'}${d != null ? ` <span class="pill ${d <= 180 ? 'neg' : ''}">${d >= 0 ? `D-${d}` : '만기 지남'}</span>` : ''}</td><td class="r nowrap">${l.principal ? pct((1 - l.balance / l.principal) * 100) : '-'}</td></tr>`;
   }).join('');
 
   main.innerHTML = `
-  <header class="page-head"><h1>${home ? '우리 자산 현황' : '자산'}</h1><div class="row">${home ? '' : modeTabs()}${sel}</div></header>
+  <header class="page-head"><h1>${home ? '우리 자산 현황' : '자산'}</h1><div class="row">${home ? '' : modeTabs()}</div></header>
   ${scopeBar()}
-  <p class="muted small">뱅크샐러드 내보내기 ${esc(fmtDateTime(snap.exportedAt))} 기준 · 지분·제외 보정 반영${snap.source ? ` · ${esc(snap.source)}` : ''}</p>
+  ${periodBar(r, { what: '자산 추이·변화 분석' })}
+  <p class="muted small">기준 시점 <b>${monthLabel(sum.month)}</b> 스냅샷(뱅샐 추출 ${esc(fmtDateTime(snap.exportedAt))}) · 지분·제외 보정 반영${snap.source ? ` · ${esc(snap.source)}` : ''}${r.to && sum.month < r.to ? ` · 기간 끝(${ymFull(r.to)})과 가장 가까운 앞선 스냅샷` : ''}</p>
   <section class="kpis">
-    <div class="kpi hero"><div class="k-label">${sum.scoped ? `순자산 · ${esc(scopeLabel())}` : '순자산'}</div><div class="k-val">${man(sum.net)}원</div>${prev ? `<span class="delta ${sum.net >= prev.net ? 'good' : 'bad'}">직전 스냅샷 대비 ${signMan(sum.net - prev.net)}</span>` : '<span class="delta">첫 스냅샷</span>'}${sum.scoped ? `<span class="delta">전체 순자산 ${man(sum.fullNet)}</span>` : ''}</div>
+    <div class="kpi hero"><div class="k-label">${sum.scoped ? `순자산 · ${esc(scopeLabel())}` : '순자산'}</div><div class="k-val">${man(sum.net)}원</div>${prev ? `<span class="delta ${sum.net >= prev.net ? 'good' : 'bad'}">${ym(prev.month)} 대비 ${sMan(sum.net - prev.net)} (${sPct(prev.net ? ((sum.net - prev.net) / Math.abs(prev.net)) * 100 : null)})</span>` : '<span class="delta">기간 안 비교 시점 없음</span>'}${sum.scoped ? `<span class="delta">전체 순자산 ${man(sum.fullNet)}</span>` : ''}</div>
     <div class="kpi"><div class="k-label">${sum.scoped ? '범위 자산' : '총자산'}</div><div class="k-val">${man(sum.assets)}원</div><span class="delta">금융자산 ${man(finTotal)} · 실물 ${man(sum.groups.부동산 + sum.groups['차량·동산'])}</span></div>
     <div class="kpi"><div class="k-label">총부채</div><div class="k-val neg">${man(sum.debt)}원</div><span class="delta">자산 대비 ${pct(debtRatio)} · 월 이자 약 ${man(mi)}</span></div>
     <div class="kpi"><div class="k-label">유동자산 (현금성+저축)</div><div class="k-val ${cover != null && cover < 3 ? 'warn' : ''}">${man(sum.liquid)}원</div><span class="delta">${cover != null ? `월평균 지출의 ${cover.toFixed(1)}개월분` : '가계부를 넣으면 비상금 개월 수 계산'}</span></div>
@@ -164,7 +139,7 @@ function viewAsset(main, months, opts = {}) {
     <section class="card"><h2>자산 구성 <span class="muted small">${esc(scopeLabel())}</span></h2>${donut(shownGroups.map((g) => ({ name: g, value: sum.groups[g], color: GROUP_COLOR[g] })), { center: man(sum.assets), sub: sum.scoped ? '범위 자산' : '총자산' })}</section>
     <section class="card"><h2>금융자산 구성 <span class="muted small">부동산·차량 제외</span></h2>${donut(finGroups.map((g) => ({ name: g === '투자' ? '투자(주식·예수금)' : g, value: sum.groups[g], color: GROUP_COLOR[g] })), { center: man(finTotal), sub: '금융자산' })}</section>
   </div>
-  <section class="card"><h2>순자산 추이</h2>${trend}</section>
+  ${trend}
   ${change}
   ${home ? homeBottom() : `<section class="card flush">
     <div class="pad"><h2>부채 · 대출 현황 <span class="muted small">월 이자는 잔액×금리÷12 추정</span></h2></div>
@@ -172,8 +147,8 @@ function viewAsset(main, months, opts = {}) {
     <tbody>${loanRows || '<tr><td colspan="6" class="muted">대출이 없습니다.</td></tr>'}${loans.length ? `<tr class="sel"><td><b>합계</b></td><td class="r nowrap"><b>${won(loans.reduce((s, l) => s + l.balance, 0))}</b></td><td></td><td class="r nowrap"><b>${won(mi)}</b></td><td colspan="2" class="muted small">연 ${man(mi * 12)}원</td></tr>` : ''}</tbody></table></div>
   </section>
   ${accountsCard(sum)}`}`;
-  $('#snap-m').onchange = (e) => { S.ui.snapMonth = e.target.value; renderApp(); };
   bindModeTabs();
+  bindNwMode();
   bindScopeBar();
   bindAccountsCard();
   if (home) bindHome();
@@ -266,11 +241,8 @@ function viewInvest(main, months) {
     .map(([name, a, b]) => { const hs = H.filter((h) => h.returnPct != null && h.returnPct >= a && h.returnPct < b); return { name, n: hs.length, v: hs.reduce((s, h) => s + h.value, 0), neg: b <= 0 }; });
   const bmax = Math.max(1, ...buckets.map((b) => b.n));
   const winners = H.filter((h) => h.value > h.principal).length;
-  const sortKey = S.ui.hSort || 'value';
-  const sorted = [...H].sort((a, b) => (sortKey === 'pct' ? (a.returnPct ?? 0) - (b.returnPct ?? 0) : sortKey === 'gain' ? (a.value - a.principal) - (b.value - b.principal) : sortKey === 'name' ? a.name.localeCompare(b.name) : b.value - a.value));
   const multi = merged.filter((m) => m.count > 1);
   const worst = [...H].filter((h) => h.returnPct != null && h.returnPct <= -50).sort((a, b) => a.returnPct - b.returnPct);
-  const trend = list.length > 1 ? barChart({ labels: list.map((x) => x.sum.month.slice(2).replace('-', '.')), series: [{ name: '투자원금', values: list.map((x) => x.sum.invest.principal), color: 'var(--c-trf)' }, { name: '평가금액', values: list.map((x) => x.sum.invest.value), color: 'var(--c-income)' }], height: 200 }) : '';
 
   main.innerHTML = `
   <header class="page-head"><h1>투자</h1><div class="row">${modeTabs()}${sel}</div></header>
@@ -294,15 +266,14 @@ function viewInvest(main, months) {
       ${multi.length ? `<h3 class="mt">여러 계좌에 나눠 보유한 종목</h3><table class="tbl num"><thead><tr><th>종목</th><th>계좌 수</th><th>평가</th><th>수익률</th></tr></thead><tbody>${multi.map((m) => `<tr><td>${esc(m.name)}</td><td>${m.count}</td><td>${man(m.value)}</td><td class="${m.pct < 0 ? 'neg' : ''}">${signPct(m.pct)}</td></tr>`).join('')}</tbody></table>` : ''}
     </section>
   </div>
-  ${trend ? `<section class="card"><h2>투자원금·평가금액 추이</h2>${trend}</section>` : ''}
-  <section class="card flush">
-    <div class="pad row between"><h2>보유 종목 전체 (${H.length})</h2><select id="h-sort">${[['value', '평가금액 큰 순'], ['pct', '수익률 낮은 순'], ['gain', '손익 작은 순'], ['name', '이름 순']].map(([k, l]) => `<option value="${k}" ${k === sortKey ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-    <div class="scroll"><table class="tbl"><thead><tr><th>종목</th><th>증권사</th><th class="r">투자원금</th><th class="r">평가금액</th><th class="r">손익</th><th class="r">수익률</th><th class="r">비중</th></tr></thead>
-    <tbody>${sorted.map((h) => `<tr><td>${esc(h.name)}</td><td class="nowrap muted">${esc(h.broker)}</td><td class="r nowrap">${won(h.principal)}</td><td class="r nowrap">${won(h.value)}</td><td class="r nowrap ${h.value < h.principal ? 'neg' : 'pos'}">${won(h.value - h.principal)}</td><td class="r nowrap ${h.returnPct < 0 ? 'neg' : 'pos'}">${signPct(h.returnPct)}</td><td class="r">${pct((h.value / totalV) * 100)}</td></tr>`).join('')}</tbody></table></div>
-  </section>
+  ${holdingsTableHtml(H, totalV)}
+  <h2 class="sec-title">기간별 투자 흐름</h2>
+  ${investPeriodHtml()}
   ${investFlowHtml(months)}`;
   $('#snap-i').onchange = (e) => { S.ui.snapMonth = e.target.value; renderApp(); };
-  $('#h-sort').onchange = (e) => { S.ui.hSort = e.target.value; renderApp(); };
+  bindHoldings();
+  const isc = $('#inv-scope');
+  if (isc) isc.onclick = (e) => { const b = e.target.closest('[data-sc]'); if (b) { S.ui.invScope = b.dataset.sc; renderApp(); } };
   bindModeTabs();
   bindInvestFlow(months);
 }
@@ -584,41 +555,6 @@ function spendGuideNote(cat) {
   return `<div class="note ${g.level === 'high' ? 'warn' : ''} mt-s"><b>뱅샐에서는</b> ${g.bs.slice(0, 3).map((b) => `${esc(b.t)}·${esc(b.c)} ${Math.round((b.amount / g.bs.reduce((s, x) => s + x.amount, 0)) * 100)}%`).join(', ')} · 권장: <b>${esc(g.target || g.bs[0].c)}</b> <button class="link" id="go-guide" data-g="${esc(`지출|${cat}`)}">분류 가이드 →</button></div>`;
 }
 
-// ───────── 고정 요약 패널 (넓은 화면 왼쪽 / 중간 화면 위쪽 띠 / 폰 위쪽 간단 띠) ─────────
-function summaryPane() {
-  const st = S.store;
-  const list = st.snapshots.length ? snapSummaries() : [];
-  const sc = list.map((x) => applyScope(x.sum));
-  const last = sc.at(-1), prev = sc.at(-2);
-  const flow = monthlyCashflow(st.transactions, st.flags);
-  const cur = flow.at(-1);
-  const issues = findIssues();
-  const loans = list.at(-1)?.snap.loans || [];
-  const next = loans.filter((l) => l.maturity && dday(l.maturity) >= 0).sort((a, b) => a.maturity.localeCompare(b.maturity))[0];
-  const A = st.bsLedger.length ? ledgerAnalysis() : null;
-  const openRv = A ? A.items.filter((i) => !st.bsReview[i.id]).length : 0;
-  const lvName = { high: '긴급', warn: '주의', info: '참고' };
-  return `
-  ${last ? `<button class="pn pn-hero" data-go="asset"><span class="pn-k">순자산 · ${monthLabel(last.month)}${last.scoped ? ` · ${esc(scopeLabel())}` : ''}</span><span class="pn-v">${man(last.net)}원</span>${prev ? `<span class="pn-d ${last.net >= prev.net ? 'good' : 'bad'}">${signMan(last.net - prev.net)}</span>` : ''}</button>
-  <div class="pn pn-grid">
-    <button data-go="asset"><span class="pn-k">${last.scoped ? '범위 자산' : '총자산'}</span><span class="pn-s">${man(last.assets)}</span></button>
-    <button data-go="asset"><span class="pn-k">부채</span><span class="pn-s neg">${man(last.debt)}</span></button>
-    <button data-go="asset"><span class="pn-k">유동자산</span><span class="pn-s">${man(last.liquid)}</span></button>
-    <button data-go="invest"><span class="pn-k">주식 손익</span><span class="pn-s ${last.invest.gain < 0 ? 'neg' : 'pos'}">${signPct(last.invest.pct)}</span></button>
-  </div>` : `<button class="pn" data-go="data"><span class="pn-k">자산</span><span class="pn-s muted">뱅샐 파일을 넣으면 표시</span></button>`}
-  ${cur ? `<button class="pn pn-month" data-go="home"><span class="pn-k">${monthLabel(cur.month)} 가계부</span>
-    <span class="pn-row"><span>수입</span><b>${man(cur.income)}</b></span><span class="pn-row"><span>지출</span><b>${man(cur.expense)}</b></span>
-    <span class="pn-row"><span>저축률</span><b class="${cur.savingRate < 10 ? 'warn' : ''}">${pct(cur.savingRate)}</b></span>
-    <span class="pn-bar"><i style="width:${Math.min(100, cur.income ? (cur.expense / cur.income) * 100 : 0)}%"></i></span></button>` : ''}
-  ${next ? `<button class="pn pn-due" data-go="outlook"><span class="pn-k">다음 만기</span><span class="pn-s">${esc(next.name.length > 14 ? next.name.slice(0, 14) + '…' : next.name)}</span><span class="pill ${dday(next.maturity) <= 180 ? 'neg' : ''}">D-${dday(next.maturity)}</span></button>` : ''}
-  ${issues.length ? `<button class="pn pn-issues" data-go="outlook"><span class="pn-k">점검 ${issues.length}건</span>${issues.slice(0, 3).map((i) => `<span class="pn-iss ${i.level}"><em>${lvName[i.level]}</em>${esc(i.title.length > 26 ? i.title.slice(0, 26) + '…' : i.title)}</span>`).join('')}</button>` : ''}
-  ${A ? `<button class="pn pn-rv" data-go="review"><span class="pn-k">뱅샐 분류 완성도</span><span class="pn-s">${A.stats.score.toFixed(0)}점</span><span class="muted small">남은 조치 ${openRv}건</span></button>` : ''}`;
-}
-function bindPane() {
-  const p = $('.pane');
-  if (p) p.onclick = (e) => { const b = e.target.closest('[data-go]'); if (b) { S.view = b.dataset.go; renderApp(); window.scrollTo(0, 0); } };
-}
-
 // ───────── 자산 보기 범위 (엑셀 필터처럼 자산군을 골라서 보기) ─────────
 const SCOPE_PRESETS = [
   ['all', '전체', BS_GROUPS],
@@ -698,83 +634,6 @@ function vStack({ labels, series, height = 230, compact = false }) {
 const DEFAULT_FIXED = /주거|세금|금융|보험|통신|교육|양육|구독|관리비|월세/;
 function fixedCats(all) { const s = S.store.settings.fixedCats; return Array.isArray(s) ? s : all.filter((c) => DEFAULT_FIXED.test(c)); }
 
-function spendTrendsHtml(months) {
-  const st = S.store;
-  const exp = st.transactions.filter((t) => t.type === '지출');
-  if (!exp.length) return '';
-  const last12 = months.slice(-12);
-  const lab = (m) => `${m.slice(2, 4)}.${m.slice(5)}`;
-  const byMC = new Map();
-  for (const t of exp) { const k = `${t.month}␟${t.category}`; byMC.set(k, (byMC.get(k) || 0) + t.amount); }
-  const catTot = new Map();
-  for (const t of exp) if (last12.includes(t.month)) catTot.set(t.category, (catTot.get(t.category) || 0) + t.amount);
-  const cats = [...catTot.entries()].sort((a, b) => b[1] - a[1]).map(([c]) => c);
-  const top6 = cats.slice(0, 6);
-  const v = (m, c) => byMC.get(`${m}␟${c}`) || 0;
-
-  // a) 이번 달 소비 속도
-  const curM = months.at(-1), prevMs = months.slice(-7, -1);
-  const dayOf = (t) => +t.date.slice(8, 10);
-  const cum = (list) => { const a = Array(31).fill(0); for (const t of list) a[dayOf(t) - 1] += t.amount; for (let i = 1; i < 31; i++) a[i] += a[i - 1]; return a; };
-  const curCum = cum(exp.filter((t) => t.month === curM));
-  const lastDay = Math.max(1, ...exp.filter((t) => t.month === curM).map(dayOf));
-  const avgCum = prevMs.length ? cum(exp.filter((t) => prevMs.includes(t.month))).map((x) => x / prevMs.length) : null;
-  const paceDiff = avgCum ? curCum[lastDay - 1] - avgCum[lastDay - 1] : 0;
-
-  // b) 히트맵
-  const heatCats = cats.slice(0, 10);
-  const heat = `<div class="scroll"><table class="heat"><thead><tr><th></th>${last12.map((m) => `<th>${lab(m)}</th>`).join('')}<th>평균</th></tr></thead><tbody>${heatCats.map((c) => {
-    const vals = last12.map((m) => v(m, c)), mx = Math.max(1, ...vals), mn = Math.min(...vals), avg = vals.reduce((s, x) => s + x, 0) / vals.length;
-    const k = (x) => (mx > mn ? (x - mn) / (mx - mn) : 0.25);
-    return `<tr><th>${esc(c)}</th>${vals.map((x, i) => `<td style="background:rgba(200,85,61,${x ? k(x) * 0.8 + 0.06 : 0})" title="${esc(c)} ${lab(last12[i])} ${won(x)}" class="${x && k(x) > 0.6 ? 'hot' : ''}">${x ? Math.round(x / 1e4) : ''}</td>`).join('')}<td class="avg">${Math.round(avg / 1e4)}</td></tr>`;
-  }).join('')}</tbody></table></div><p class="muted small">단위 만원 · 분류마다 자기 최댓값 기준으로 색이 진합니다(그 분류에서 지출이 많았던 달).</p>`;
-
-  // c) 분류별 누적 막대
-  const stackSeries = [...top6.map((c, i) => ({ name: c, values: last12.map((m) => v(m, c)), color: PALETTE[i] })), { name: '기타', values: last12.map((m) => cats.slice(6).reduce((s, c) => s + v(m, c), 0)), color: '#c0bdb5' }];
-
-  // d) 고정비/변동비
-  const fx = fixedCats(cats);
-  const fixedV = last12.map((m) => cats.filter((c) => fx.includes(c)).reduce((s, c) => s + v(m, c), 0));
-  const varV = last12.map((m) => cats.filter((c) => !fx.includes(c)).reduce((s, c) => s + v(m, c), 0));
-  const avgF = fixedV.reduce((s, x) => s + x, 0) / Math.max(1, last12.length), avgV = varV.reduce((s, x) => s + x, 0) / Math.max(1, last12.length);
-
-  // e) 요일별
-  const wd = Array(7).fill(0), wn = new Set();
-  for (const t of exp) if (last12.includes(t.month)) { const d = new Date(t.date.slice(0, 10) + 'T00:00:00Z'); wd[d.getUTCDay()] += t.amount; wn.add(t.date.slice(0, 10)); }
-  const weeks = Math.max(1, last12.length * 4.345);
-  const wdNames = ['일', '월', '화', '수', '목', '금', '토'];
-
-  // f) 최근 3개월 vs 1년 전 같은 3개월
-  const r3 = months.slice(-3);
-  const ago = r3.map((m) => `${+m.slice(0, 4) - 1}${m.slice(4)}`);
-  const hasAgo = ago.some((m) => months.includes(m));
-  const yoy = hasAgo ? cats.slice(0, 10).map((c) => { const a = r3.reduce((s, m) => s + v(m, c), 0), b = ago.reduce((s, m) => s + v(m, c), 0); return { name: c, now: a, before: b, value: b ? (a / b - 1) * 100 : null }; }) : [];
-
-  return `
-  <h2 class="sec-title">소비 흐름·경향</h2>
-  <div class="grid2">
-    <section class="card"><h2>이번 달 소비 속도 <span class="muted small">${monthLabel(curM)} · 1일부터 누적</span></h2>
-      ${lineChart({ labels: Array.from({ length: 31 }, (_, i) => `${i + 1}일`), series: [{ name: monthLabel(curM), values: curCum.map((x, i) => (i < lastDay ? x : null)), color: 'var(--c-expense)', area: true }, ...(avgCum ? [{ name: `직전 ${prevMs.length}개월 평균`, values: avgCum, color: 'var(--c-trf)', dash: true }] : [])], height: 220, compact: true })}
-      ${avgCum ? `<p class="note ${paceDiff > 0 ? 'warn' : ''}">${lastDay}일까지 ${won(curCum[lastDay - 1])} 썼습니다. 평소 같은 날보다 <b>${paceDiff >= 0 ? '+' : ''}${man(paceDiff)}원</b>${paceDiff > 0 ? ' 빠른 속도입니다.' : ' 여유가 있습니다.'} 평소 한 달 전체 지출은 약 ${man(avgCum[30])}원입니다.</p>` : ''}
-    </section>
-    <section class="card"><h2>고정비 · 변동비 <span class="muted small">최근 12개월</span></h2>
-      ${vStack({ labels: last12.map(lab), series: [{ name: '고정비', values: fixedV, color: '#8a6fb0' }, { name: '변동비', values: varV, color: '#c8553d' }], height: 220, compact: true })}
-      <p class="muted small">월평균 고정비 <b>${man(avgF)}</b> · 변동비 <b>${man(avgV)}</b>. 고정비로 볼 분류를 눌러 바꿀 수 있습니다.</p>
-      <div class="chips" id="fixed-chips">${cats.map((c) => `<button class="chipbtn ${fx.includes(c) ? 'on' : ''}" data-fc="${esc(c)}">${esc(c)}</button>`).join('')}</div>
-    </section>
-  </div>
-  <section class="card"><h2>분류 × 월 지출 지도 <span class="muted small">최근 12개월 · 상위 10개 분류</span></h2>${heat}</section>
-  <div class="grid2">
-    <section class="card"><h2>분류별 월 지출 구성</h2>${vStack({ labels: last12.map(lab), series: stackSeries, height: 240, compact: true })}</section>
-    <section class="card"><h2>요일별 평균 지출 <span class="muted small">최근 12개월 · 주당</span></h2>
-      ${barChart({ labels: wdNames, series: [{ name: '요일 평균', values: wd.map((x) => x / weeks), color: 'var(--c-accent)' }], height: 220, compact: true })}
-      <p class="muted small">결제일 기준이라 카드 할부·자동이체가 몰린 요일이 커 보일 수 있습니다.</p>
-    </section>
-  </div>
-  ${hasAgo ? `<section class="card"><h2>1년 전 같은 기간 대비 <span class="muted small">${monthLabel(r3[0])}~${monthLabel(r3.at(-1))} vs ${monthLabel(ago[0])}~${monthLabel(ago.at(-1))}</span></h2>
-    <div class="grid2 inner"><div>${signedBars(yoy.map((x) => ({ name: x.name, value: x.value })), { invert: true })}</div>
-    <table class="tbl num"><thead><tr><th>분류</th><th>1년 전</th><th>최근</th><th>차이</th></tr></thead><tbody>${yoy.map((x) => `<tr><td>${esc(x.name)}</td><td>${man(x.before)}</td><td>${man(x.now)}</td><td class="${x.now > x.before ? 'neg' : 'pos'}">${signMan(x.now - x.before)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}`;
-}
 function bindSpendTrends() {
   const box = $('#fixed-chips');
   if (!box) return;

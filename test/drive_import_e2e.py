@@ -50,7 +50,7 @@ with sync_playwright() as pw:
     p.click('nav button[data-view=data]'); p.click('#bs-drive'); p.wait_for_selector('#bs-pw')
     p.fill('#bs-pw input[name=pw]', '4321'); p.check('#bs-pw input[name=keep]'); p.click('#bs-pw button.primary')
     p.wait_for_selector('#bs-ok'); print('2) 뱅샐 미리보기:', p.inner_text('#ingest .plan').split('\n')[1])
-    p.click('#bs-ok'); p.wait_for_selector('#snap-m')
+    p.click('#bs-ok'); p.wait_for_selector('#nw-mode')
     print('3) 순자산:', p.inner_text('.kpi.hero').split('\n')[1])
     p.click('nav button[data-view=data]'); p.click('#bs-drive'); p.wait_for_selector('#bs-ok')
     print('4) 기억한 비밀번호로 바로 열림: True')
@@ -68,7 +68,7 @@ with sync_playwright() as pw:
     p.fill('#pdf-pw input[name=pw]', '900101'); p.click('#pdf-pw button.primary'); p.wait_for_selector('#pdf-ok', timeout=60000)
     print('   미리보기:', p.inner_text('#pdf-preview tbody').replace('\n', ' | ')[:160])
     print('   다른 폴더 PDF는 안 봄:', '다른폴더' not in p.inner_text('#pdf-preview'))
-    p.click('#pdf-ok'); p.wait_for_selector('#br-year')
+    p.click('#pdf-ok'); p.wait_for_selector('#br-acct')
     print('8) 증권사 실적:', p.inner_text('.kpis').split('\n')[1], '/', p.inner_text('.kpis').split('\n')[10])
     FILES['pdf1']['modifiedTime'] = '2027-01-05T09:00:00Z'
     p.click('nav button[data-view=data]'); p.click('#src-check'); p.wait_for_timeout(3000)

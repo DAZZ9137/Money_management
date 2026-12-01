@@ -287,7 +287,7 @@ function groupSum(list, key) {
   for (const t of list) m.set(key(t), (m.get(key(t)) || 0) + t.amount);
   return [...m.entries()].map(([name, amount]) => ({ name, amount })).sort((a, b) => b.amount - a.amount);
 }
-const inMonth = (month) => (t) => !month || t.month === month;
+const inMonth = (month) => (month instanceof Set ? (t) => month.has(t.month) : (t) => !month || t.month === month);
 
 export const spendingByCategory = (txs, month) => groupSum(txs.filter((t) => t.type === TX_TYPES.EXPENSE && inMonth(month)(t)), (t) => t.category);
 export const spendingBySub = (txs, month, cat) => groupSum(txs.filter((t) => t.type === TX_TYPES.EXPENSE && inMonth(month)(t) && t.category === cat), (t) => t.subcategory);

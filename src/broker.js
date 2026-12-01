@@ -417,7 +417,7 @@ export function analyzeBroker(rows, { flags = {}, opening = {} } = {}) {
     for (const o of opening[acct] || []) pos.set(normName(o.name), { name: o.name, qty: o.qty, cost: o.cost, cur: o.cur || 'KRW' });
     const M = (d) => (months[d.slice(0, 7)] ||= emptyAgg());
     const P = (x) => { const k = keyOf(x); if (!pos.has(k)) pos.set(k, { name: x.n, code: x.c || null, qty: 0, cost: 0, cur: x.cur || 'KRW' }); const p = pos.get(k); if (x.n && (!p.name || p.name.length > x.n.length)) p.name = x.n; return p; };
-    const S = (x) => { const k = keyOf(x); if (!stocks.has(k)) stocks.set(k, { name: x.n, realized: 0, sells: 0, buys: 0, cur: x.cur || 'KRW', byYear: {} }); return stocks.get(k); };
+    const S = (x) => { const k = keyOf(x); if (!stocks.has(k)) stocks.set(k, { name: x.n, realized: 0, sells: 0, buys: 0, cur: x.cur || 'KRW', byYear: {}, byMonth: {} }); return stocks.get(k); };
     const days = [];
     for (const x of list) { if (!days.length || days.at(-1)[0].d !== x.d) days.push([]); days.at(-1).push(x); }
     for (const day of days) {
@@ -452,7 +452,7 @@ export function analyzeBroker(rows, { flags = {}, opening = {} } = {}) {
         p.cost -= avg * cov; p.qty -= cov;
         if (p.qty < 1e-9) { p.qty = 0; p.cost = 0; }
         const s = S(x); s.realized += realized; s.sells += fxTrade ? x.fa : x.a;
-        const yy = x.d.slice(0, 4); s.byYear[yy] = (s.byYear[yy] || 0) + realized;
+        const yy = x.d.slice(0, 4), mm7 = x.d.slice(0, 7); s.byYear[yy] = (s.byYear[yy] || 0) + realized; s.byMonth[mm7] = (s.byMonth[mm7] || 0) + realized;
         if (fxTrade) { addFx(m, x.cur, 'sell', x.fa); addFx(m, x.cur, 'realized', realized); }
         else { m.sell += x.a; m.fee += x.f; m.tax += x.x + (x.it || 0); m.realized += realized; }
         m.trades++;

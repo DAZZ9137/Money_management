@@ -36,7 +36,7 @@ with sync_playwright() as p:
     pg.wait_for_selector('.hbars')
     pg.locator('.hbar').nth(1).click()
     pg.wait_for_timeout(300)
-    pg.select_option('#m-spend', '')
+    pg.click('.pbar [data-pp="all"]')
     pg.wait_for_timeout(300)
     pg.screenshot(path=f'{OUT}/4_spend.png', full_page=True)
     # 잠금 → 해제 후 데이터 유지 확인

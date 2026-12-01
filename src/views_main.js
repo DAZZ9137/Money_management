@@ -50,7 +50,6 @@ const linkRow = (key, title) => `<div class="links">${title ? `<span class="link
 
 // ───────── 시장 지표 (TradingView 위젯을 별도 iframe으로만 띄움: 이 앱의 데이터와 분리) ─────────
 const MARKET_GROUPS = {
-  국내: [['KRX:KOSPI', '코스피'], ['KRX:KOSDAQ', '코스닥'], ['KRX:KOSPI200', '코스피200']],
   미국: [['FOREXCOM:SPXUSD', 'S&P 500'], ['FOREXCOM:NSXUSD', '나스닥 100'], ['FOREXCOM:DJI', '다우']],
   코인: [['UPBIT:BTCKRW', '비트코인(원)'], ['UPBIT:ETHKRW', '이더리움(원)'], ['UPBIT:XRPKRW', '리플(원)']],
   환율: [['FX_IDC:USDKRW', '원/달러'], ['FX_IDC:JPYKRW', '원/엔'], ['FX_IDC:EURKRW', '원/유로']],
@@ -66,7 +65,7 @@ function tvQuotes(groups, height = 420) {
 function marketCard(groups, title, height) {
   return `<section class="card"><h2>${title} <span class="muted small">TradingView 제공 · 지연 시세일 수 있음</span></h2>
     ${navigator.onLine === false ? '<p class="muted">오프라인이라 시세를 불러올 수 없습니다.</p>' : tvQuotes(groups, height)}
-    <p class="muted small">국내 지수가 비어 보이면 위젯에서 제공하지 않는 종목입니다. 아래 바로가기로 확인하세요.</p></section>`;
+    <p class="muted small">TradingView 무료 위젯은 한국거래소(KRX) 지수를 제공하지 않아 국내 지수는 위쪽 카드(일봉 종가)로 봅니다.</p></section>`;
 }
 
 // ───────── 홈 ─────────
@@ -101,12 +100,14 @@ function homeCards(snap, sum) {
 function homeBottom() {
   const st = S.store;
   const flow = monthlyCashflow(st.transactions, st.flags);
-  const f12 = flow.slice(-12);
+  const hr = periodRange('home', snapSummaries().map((x) => x.sum.month), { def: 'all' });
+  const inR = hr.from ? flow.filter((x) => x.month >= hr.from && x.month <= hr.to) : [];
+  const f12 = inR.length ? inR : flow.slice(-12);
   const issues = findIssues();
   const lv = { high: '긴급', warn: '주의', info: '참고' };
   return `<div class="grid2">
-    ${f12.length ? `<section class="card"><h2>월별 수입·지출 <span class="muted small">최근 12개월 · 편한가계부</span></h2>
-      ${barChart({ labels: f12.map((r) => `${+r.month.slice(5)}월`), series: [{ name: '수입', values: f12.map((r) => r.income), color: 'var(--c-income)' }, { name: '지출', values: f12.map((r) => r.expense), color: 'var(--c-expense)' }], height: 220, compact: true })}
+    ${f12.length ? `<section class="card"><h2>수입·지출 <span class="muted small">${inR.length ? `선택 기간 ${ym(f12[0].month)}~${ym(f12.at(-1).month)}` : '최근 12개월'} · 편한가계부</span></h2>
+      ${(() => { const B = bucketsOf(f12.map((x) => x.month), hr.unit || 'm'); const sm = (b, k) => f12.filter((x) => b.months.includes(x.month)).reduce((a, x) => a + x[k], 0); return comboChart({ labels: B.map((b) => b.label), bars: [{ name: '수입', values: B.map((b) => sm(b, 'income')), color: 'var(--c-income)' }, { name: '지출', values: B.map((b) => sm(b, 'expense')), color: 'var(--c-expense)' }], lines: [{ name: '저축', values: B.map((b) => sm(b, 'saving')), color: 'var(--brand)' }], barAxis: 'left', height: 240, compact: true }); })()}
       <button class="link" data-go2="cash">현금·소비에서 자세히 →</button></section>` : ''}
     <section class="card"><h2>점검 결과 <span class="muted small">${issues.length}건</span></h2>
       ${issues.length ? `<ul class="issues">${issues.slice(0, 5).map((i) => `<li class="iss ${i.level}"><span class="iss-lv">${lv[i.level]}</span><div><b>${esc(i.title)}</b></div></li>`).join('')}</ul>` : '<p class="muted">눈에 띄는 문제가 없습니다.</p>'}
@@ -123,8 +124,8 @@ function bindHome() {
 function viewCash(main, months) {
   const { cur, el } = tabShell(main, 'cash', '현금·소비', [['flow', '현금흐름'], ['spend', '소비 분석'], ['tx', '거래 내역'], ['acc', '계좌 잔액']]);
   if (cur !== 'acc' && !months.length) { el.innerHTML = '<section class="card"><p class="muted">편한가계부 데이터를 넣으면 볼 수 있습니다.</p></section>'; return; }
-  if (cur === 'flow') viewHome(el, months);
-  else if (cur === 'spend') viewSpend(el, months);
+  if (cur === 'flow') viewCashFlow(el, months);
+  else if (cur === 'spend') viewSpendP(el, months);
   else if (cur === 'tx') viewTx(el, months);
   else cashAccounts(el);
 }
@@ -160,8 +161,10 @@ function viewInvestTab(main, months) {
   else if (cur === 'now') { viewInvest(el, months); el.insertAdjacentHTML('beforeend', `${linkRow('stockKR', '국내')}${linkRow('stockUS', '해외')}${linkRow('coin', '코인')}`); }
   else if (cur === 'trend') investTrend(el);
   else {
-    el.innerHTML = `${marketCard(['국내', '미국'], '주식 지수', 330)}${marketCard(['코인', '환율', '원자재'], '코인·환율·원자재', 480)}
+    el.innerHTML = `${marketCards(['국내', '해외', '환율·원자재'])}
+    <details class="card"><summary>실시간 위젯 (TradingView · 해외·코인·환율)</summary>${marketCard(['미국', '코인', '환율', '원자재'], '실시간 시세 위젯', 560)}</details>
     ${linkRow('stockKR', '국내')}${linkRow('stockUS', '해외')}${linkRow('coin', '코인')}`;
+    bindMarket();
   }
 }
 /** 투자 평가액·원금 시계열: 자산현황 시트(과거) + 뱅샐 스냅샷(매달) */
@@ -174,19 +177,23 @@ function investSeries() {
       const rows = perf.rows.filter((r) => r.date === d && !r.detail && (r.group === '주식' || r.group === '가상자산'));
       const ok = rows.filter((r) => r.principal > 0);
       if (!rows.length) continue;
-      pts.set(d.slice(0, 7), { label: d.slice(0, 7), value: rows.reduce((s, r) => s + r.valuation, 0), principal: ok.length === rows.length ? ok.reduce((s, r) => s + r.principal, 0) : null, src: '시트' });
+      const v = rows.reduce((s, r) => s + r.valuation, 0);
+      pts.set(d.slice(0, 7), { label: d.slice(0, 7), value: v, stock: v, principal: ok.length === rows.length ? ok.reduce((s, r) => s + r.principal, 0) : null, src: '시트' });
     }
   }
   for (const { sum } of snapSummaries()) {
     const cash = sum.items.filter((i) => i.kind === '예수금' && !i.excluded).reduce((s, i) => s + i.value, 0);
-    pts.set(sum.month, { label: sum.month, value: sum.invest.value + cash, principal: sum.invest.principal + cash, src: '뱅샐' });
+    pts.set(sum.month, { label: sum.month, value: sum.invest.value + cash, stock: sum.invest.value, cash, principal: sum.invest.principal + cash, src: '뱅샐' });
   }
   return [...pts.values()].sort((a, b) => a.label.localeCompare(b.label));
 }
 const STYLES = { trade: '국내 단타·중장기 혼합', long: '해외 개별·ETF 장기투자', mix: '혼합' };
 function investTrend(el) {
   const st = S.store;
-  const ser = investSeries();
+  const serAll = investSeries();
+  const r = periodRange('invest', serAll.map((p) => p.label), { def: 'all' });
+  const pw = r.empty ? { pts: [] } : pointWindow(serAll, r, (p) => p.label);
+  const ser = pw.pts;
   const list = snapSummaries();
   const H = list.at(-1)?.snap.holdings || [];
   const style = st.settings.investStyle || (st.meta.owner === 'LaLa' ? 'long' : 'trade');
@@ -216,8 +223,8 @@ function investTrend(el) {
   }
   if (withRet.length >= 3 && ret(lastP) != null) obs.push([ret(lastP) >= ret(firstP) ? 'ok' : 'warn', `기간 수익률 흐름: ${signPct(ret(firstP))} → ${signPct(ret(lastP))}`, ret(lastP) >= ret(firstP) ? '기간 동안 원금 대비 수익률이 올라가는 우상향입니다.' : '원금 대비 수익률이 기간 동안 내려왔습니다. 방식 점검이 필요한지 살펴보세요.']);
   const deposit = lastP?.principal && months > 0 ? lastP.principal * (Math.pow(1.03, months / 12) - 1) : null;
-  el.innerHTML = `
-  <div class="row between mb"><p class="muted small">투자 스타일에 맞춰 보여줄 지표를 고릅니다.</p>
+  el.innerHTML = `${r.empty ? '' : periodBar(r, { units: false, what: '투자 평가 기록' })}
+  <div class="row between mb"><p class="muted small">투자 스타일에 맞춰 보여줄 지표를 고릅니다. 기간 시작 직전 기록부터 비교합니다.</p>
     <label class="inline-label">투자 스타일 <select id="inv-style">${Object.entries(STYLES).map(([k, l]) => `<option value="${k}" ${k === style ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
   <section class="kpis">
     <div class="kpi hero"><div class="k-label">현재 평가 (예수금 포함)</div><div class="k-val">${lastP ? man(lastP.value) : '-'}원</div><span class="delta">${lastP ? `${lastP.label} 기준` : ''}</span></div>
@@ -415,6 +422,7 @@ function viewEstate(main) {
     <div class="kpi"><div class="k-label">받은 보증금 (돌려줄 돈)</div><div class="k-val neg">${man(deposits)}원</div><span class="delta">${deposits ? `시세−보증금 ${man(totalV - deposits)}` : '카드에서 입력'}</span></div>
     <div class="kpi"><div class="k-label">내가 낸 보증금 (거주)</div><div class="k-val">${man(leaseV)}원</div><span class="delta">${lease.map((p) => esc(p.name)).join(', ') || '-'}</span></div>
   </section>
+  ${estateTrendHtml()}
   ${own.map(card).join('')}${lease.map(card).join('')}${sold.length || pastLease.length ? '<h2 class="sec-title">지난 부동산</h2>' : ''}${sold.map(card).join('')}${pastLease.map(card).join('')}
   ${!props.length ? '<section class="card"><p class="muted">뱅샐 파일을 넣으면 부동산 항목이 자동으로 생깁니다. 매도한 부동산은 거래 이력에 기록하세요.</p></section>' : ''}
   ${Sync.viewOnly() ? '' : '<button class="link" id="add-prop">+ 뱅샐에 없는 부동산 추가 (매도한 집 등)</button>'}
@@ -437,7 +445,8 @@ function viewFinance(main) {
   const { cur, el } = tabShell(main, 'finance', '금융', [['loan', '대출'], ['save', '예적금·보험'], ['index', '금리·환율·금']]);
   const last = snapSummaries().at(-1);
   if (cur === 'index') {
-    el.innerHTML = `${marketCard(['금리', '환율', '원자재'], '금리·환율·금 시세', 480)}${linkRow('finance', '금융 정보')}`;
+    el.innerHTML = `${marketCards(['환율·원자재'])}<details class="card"><summary>금리 실시간 위젯 (TradingView)</summary>${marketCard(['금리'], '국채 금리', 220)}</details>${linkRow('finance', '금융 정보')}`;
+    bindMarket();
     return;
   }
   if (!last) { el.innerHTML = `<section class="card"><p class="muted">뱅크샐러드 파일을 넣으면 대출·예적금·보험이 정리됩니다.</p></section>${linkRow('finance', '금융 정보')}`; return; }
@@ -447,12 +456,13 @@ function viewFinance(main) {
     const mi = monthlyInterest(loans);
     el.innerHTML = `
     <section class="kpis three">
-      <div class="kpi hero"><div class="k-label">대출 잔액</div><div class="k-val">${man(loans.reduce((s, l) => s + l.balance, 0))}원</div><span class="delta">${loans.length}건</span></div>
+      <div class="kpi hero"><div class="k-label">대출 잔액 <span class="muted">· 현재</span></div><div class="k-val">${man(loans.reduce((s, l) => s + l.balance, 0))}원</div><span class="delta">${loans.length}건</span></div>
       <div class="kpi"><div class="k-label">월 이자 (추정)</div><div class="k-val neg">${won(mi)}</div><span class="delta">연 ${man(mi * 12)}원</span></div>
       <div class="kpi"><div class="k-label">가중 평균 금리</div><div class="k-val">${loans.length ? pct(loans.reduce((s, l) => s + l.balance * (l.rate || 0), 0) / Math.max(1, loans.reduce((s, l) => s + l.balance, 0))) : '-'}</div><span class="delta">잔액 기준</span></div>
     </section>
     <section class="card flush"><div class="scroll"><table class="tbl"><thead><tr><th>대출</th><th class="r">잔액</th><th class="r">금리</th><th class="r">월 이자</th><th>만기</th><th class="r">상환율</th></tr></thead>
     <tbody>${loans.map((l) => `<tr><td>${esc(l.name)}<div class="muted small">${esc(l.lender)} · ${esc(l.kind)}${l.opened ? ` · ${l.opened} 실행` : ''}</div></td><td class="r nowrap">${won(l.balance)}</td><td class="r">${l.rate ?? '-'}%</td><td class="r nowrap">${won((l.balance * (l.rate || 0)) / 1200)}</td><td class="nowrap">${l.maturity || '-'} ${l.maturity ? `<span class="pill ${dday(l.maturity) <= 180 ? 'neg' : ''}">D-${dday(l.maturity)}</span>` : ''}</td><td class="r">${l.principal ? pct((1 - l.balance / l.principal) * 100) : '-'}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">대출이 없습니다.</td></tr>'}</tbody></table></div></section>
+    ${financeTrendHtml()}
     <p class="muted small">금리를 비교해 갈아타기(대환)를 검토할 때는 아래 금리비교 사이트를 참고하세요.</p>${linkRow('finance')}`;
     return;
   }
@@ -495,7 +505,11 @@ function viewCheck(main) {
   const items = [['issues', '점검·알림'], ['future', '미래 전망']];
   if (S.store.bsLedger.length) items.push(['review', '뱅샐 분류 점검'], ['guide', '분류 가이드']);
   const { cur, el } = tabShell(main, 'check', '점검·전략', items);
-  if (cur === 'issues') viewOutlook(el, 'issues');
+  if (cur === 'issues') {
+    viewOutlook(el, 'issues');
+    const list = snapSummaries().map((x) => ({ ...x, sum: applyScope(x.sum) }));
+    if (list.length > 1) { const { r, w } = netWorthPeriod(list, 'check'); el.insertAdjacentHTML('beforeend', `<h2 class="sec-title">기간 재무 변화</h2>${periodBar(r, { units: false })}${netWorthChangeHtml(r, w, BS_GROUPS.filter((g) => assetScope().groups.includes(g)))}`); }
+  }
   else if (cur === 'future') viewOutlook(el, 'future');
   else { S.ui.rvMode = cur === 'guide' ? 'guide' : 'todo'; viewReview(el); }
 }
@@ -544,12 +558,11 @@ function viewBroker(el) {
     return;
   }
   const A = brokerAnalysis();
-  const years = Object.keys(A.years).sort();
-  const ySel = S.ui.brYear === 'all' || years.includes(S.ui.brYear) ? S.ui.brYear : years.at(-1);
-  S.ui.brYear = ySel;
+  const r = periodRange('invest', Object.keys(A.months), { def: '1y' });
+  const ySel = r.p === 'all' ? 'all' : 'p';
   const accts = Object.keys(A.accts).sort();
   const aSel = accts.includes(S.ui.brAcct) ? S.ui.brAcct : 'all';
-  const inY = (d) => ySel === 'all' || d.startsWith(ySel);
+  const inY = (d) => r.set.has(d.slice(0, 7)) || (r.from && d.slice(0, 7) >= r.from && d.slice(0, 7) <= r.to);
   const src = aSel === 'all' ? A.months : A.accts[aSel].months;
   const months = Object.keys(src).sort().filter(inY);
   const T = sumAgg(months.map((m) => src[m]));
@@ -557,7 +570,7 @@ function viewBroker(el) {
   const netIn = T.inExt - T.outExt;
   const perAcct = accts.filter((k) => aSel === 'all' || k === aSel);
   // 종목별 실현손익(선택 연도)
-  const stocks = perAcct.flatMap((k) => A.accts[k].stocks.map((s) => ({ ...s, acct: k, v: ySel === 'all' ? s.realized : s.byYear[ySel] || 0 }))).filter((s) => Math.abs(s.v) >= 1 && s.cur === 'KRW');
+  const stocks = perAcct.flatMap((k) => A.accts[k].stocks.map((s) => ({ ...s, acct: k, v: Object.entries(s.byMonth || {}).reduce((a, [m, x]) => a + (r.set.has(m) ? x : 0), 0) }))).filter((s) => Math.abs(s.v) >= 1 && s.cur === 'KRW');
   const top = [...stocks].sort((p, q) => q.v - p.v).slice(0, 8), worst = [...stocks].sort((p, q) => p.v - q.v).filter((s) => s.v < 0).slice(0, 8);
   // 보유 종목(거래로 계산) + 뱅샐 최신 평가액 매칭
   const snap = st.snapshots.at(-1);
@@ -577,15 +590,15 @@ function viewBroker(el) {
   const scopeOf = (x) => b.flags[x.id] || x.scope;
 
   el.innerHTML = `
-  <div class="row wrap mb-s"><div class="seg wrap" id="br-year">${years.map((y) => `<button data-y="${y}" class="${y === ySel ? 'on' : ''}">${y}년</button>`).join('')}<button data-y="all" class="${ySel === 'all' ? 'on' : ''}">전체</button></div>
-    <select id="br-acct"><option value="all">모든 계좌</option>${accts.map((k) => `<option value="${k}" ${k === aSel ? 'selected' : ''}>${esc(brAcctName(k))}</option>`).join('')}</select></div>
+  ${periodBar(r, { units: false, what: '증권사 거래내역' })}
+  <div class="row wrap mb-s"><select id="br-acct"><option value="all">모든 계좌</option>${accts.map((k) => `<option value="${k}" ${k === aSel ? 'selected' : ''}>${esc(brAcctName(k))}</option>`).join('')}</select></div>
   <section class="kpis">
     <div class="kpi"><div class="k-label">실현손익</div><div class="k-val ${T.realized < 0 ? 'neg' : 'pos'}">${T.realized > 0 ? '+' : ''}${mw(T.realized)}</div><span class="delta">수수료·거래세 뺀 금액 · 매매 ${nf.format(T.trades)}건</span></div>
     <div class="kpi"><div class="k-label">거래 비용</div><div class="k-val">${mw(cost)}</div><span class="delta">수수료 ${mw(T.fee)} · 거래세 ${mw(T.tax)}${T.sell ? ` · 매도액의 ${((cost / T.sell) * 100).toFixed(2)}%` : ''}</span></div>
     <div class="kpi"><div class="k-label">배당·이자 (세후)</div><div class="k-val">${mw(T.div + T.int)}</div><span class="delta">원천징수 ${mw(T.wht)}${fxDiv ? ` · 해외 배당 $${fxDiv.toFixed(2)}` : ''}</span></div>
     <div class="kpi"><div class="k-label">외부 순입금</div><div class="k-val">${signMan(netIn)}원</div><span class="delta">은행 등에서 넣은 돈 ${man(T.inExt)} − 뺀 돈 ${man(T.outExt)}${T.inInt || T.outInt ? ` · 본인 계좌 간 이동 ${man(T.inInt - T.outInt)}(원금 아님)` : ''}</span></div>
   </section>
-  <section class="card"><h2>월별 실현손익 ${ySel === 'all' ? '' : `· ${ySel}년`}</h2>
+  <section class="card"><h2>월별 실현손익 <span class="muted small">${ym(r.from)}~${ym(r.to)}</span></h2>
     ${months.length ? pnlBars(months.map((m) => m.slice(2).replace('-', '.')), months.map((m) => src[m].realized)) : '<p class="muted">선택한 기간에 거래가 없습니다.</p>'}
     <div class="scroll mt-s"><table class="tbl num"><thead><tr><th>월</th><th>매수</th><th>매도</th><th>실현손익</th><th>수수료</th><th>거래세</th><th>배당·이자</th><th>외부 입금</th><th>외부 출금</th><th>계좌 간 이동</th></tr></thead>
     <tbody>${[...months].reverse().map((m) => { const a = src[m]; return `<tr><td>${m}</td><td>${man(a.buy)}</td><td>${man(a.sell)}</td><td class="${a.realized < 0 ? 'neg' : 'pos'}">${signMan(a.realized)}</td><td>${nf.format(Math.round(a.fee))}</td><td>${nf.format(Math.round(a.tax))}</td><td>${nf.format(Math.round(a.div + a.int))}</td><td>${a.inExt ? man(a.inExt) : '-'}</td><td>${a.outExt ? man(a.outExt) : '-'}</td><td>${a.inInt || a.outInt ? signMan(a.inInt - a.outInt) : '-'}</td></tr>`; }).join('')}
@@ -616,7 +629,7 @@ function viewBroker(el) {
       return `<tr><td class="nowrap">${esc(brAcctName(k))}</td><td class="nowrap">${a.first} ~ ${a.last}</td><td class="small">${fs.map((f) => `${esc(f.from || '')}~${esc(f.to || '')} <span class="muted">(${nf.format(f.count)}건)</span>`).join('<br>')}</td><td class="small">${checks.join('<br>')}</td></tr>`;
     }).join('')}</tbody></table></div>
   </section>
-  <section class="card"><h2>입출금 분류 <span class="muted small">${ySel === 'all' ? '전체' : `${ySel}년`} ${flows.length}건</span></h2>
+  <section class="card"><h2>입출금 분류 <span class="muted small">${ym(r.from)}~${ym(r.to)} ${flows.length}건</span></h2>
     <p class="muted small">은행 ↔ 증권계좌는 <b>외부</b>(투자원금), 본인 증권계좌끼리는 <b>내부 이동</b>(원금 아님)으로 셉니다. 출처가 없는 입금은 외부로 가정했으니 다르면 바꿔 주세요.</p>
     ${flows.length ? `<div class="scroll"><table class="tbl"><thead><tr><th>날짜</th><th>계좌</th><th>구분</th><th class="r">금액</th><th>출처·근거</th><th>분류</th></tr></thead><tbody>
     ${foldRows([...flows].reverse().map((x) => `<tr><td class="nowrap">${x.d}</td><td class="small nowrap">${esc(brAcctName(x.acct))}</td><td>${esc(x.k)}</td><td class="r nowrap">${x.t === 'OUT' ? '−' : '+'}${won(x.a)}</td><td class="small">${esc(x.why || x.cp || '')}</td>
@@ -624,7 +637,6 @@ function viewBroker(el) {
   </section>
   ${uncovered.length ? `<section class="card"><h2>매입 원가가 없는 매도 ${uncovered.length}건</h2><p class="muted small">반영된 거래내역 이전에 산 주식을 판 경우입니다. 이전 보유분은 뱅샐 잔고 기준으로 보기로 해서 실현손익에서 빼고, 매도 금액만 표시합니다.</p>
     <table class="tbl num"><tbody>${uncovered.slice(0, 30).map((u) => `<tr><td class="l">${u.d}</td><td class="l">${esc(u.name)}</td><td>${nf.format(u.qty)}주</td><td>${won(u.proceeds)}</td></tr>`).join('')}</tbody></table></section>` : ''}`;
-  $('#br-year').onclick = (e) => { const t = e.target.closest('[data-y]'); if (t) { S.ui.brYear = t.dataset.y; renderApp(); } };
   $('#br-acct').onchange = (e) => { S.ui.brAcct = e.target.value; renderApp(); };
   el.querySelectorAll('[data-flag]').forEach((s) => {
     s.onchange = async () => {
