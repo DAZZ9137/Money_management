@@ -63,7 +63,8 @@ function snapSummaries() {
     .filter((p) => !['거주 종료'].includes(p.role))
     .map((p) => ({ side: 'debt', name: `${p.name} 받은 보증금`, amount: p.tenantDeposit, share: 100, from: null, estate: true }));
   const cfg = { ...st.bsConfig, manual: [...(st.bsConfig.manual || []), ...deposits] };
-  return [...st.snapshots].sort((a, b) => a.month.localeCompare(b.month)).map((s) => ({ snap: s, sum: snapshotSummary(s, cfg) }));
+  // 뱅샐 잔액은 내보낸 날의 값이므로, 기준월이 내보낸 달과 어긋난 스냅샷은 내보낸 달로 바로잡아 쓴다(같은 달은 가장 늦게 내보낸 것)
+  return effectiveSnapshots(st.snapshots).list.map((s) => ({ snap: s, sum: snapshotSummary(s, cfg) }));
 }
 /** 최근 완결된 달(진행 중인 이번 달 제외) 기준 평균 */
 function flowStats(n = 6) {
@@ -105,10 +106,14 @@ function viewAsset(main, months, opts = {}) {
   const list = snapSummaries().map((x) => ({ ...x, sum: applyScope(x.sum) }));
   if (!list.length) return home ? viewHomeNoSnap(main, months) : noSnapshot(main, '자산');
   const shownGroups = BS_GROUPS.filter((g) => assetScope().groups.includes(g));
-  const { r, w } = netWorthPeriod(list, 'home');
+  const { r, w, H } = netWorthPeriod(list, 'home');
+  const hist = hasEstimate(H);
   const cur = w.end || list.at(-1);
   const { snap, sum } = cur;
   const prev = w.base && w.base !== cur ? w.base.sum : null;
+  // 실제 스냅샷이 한 시점뿐이면, 추정 포함(원가 기준) 흐름에서 기간 시작 대비 증감을 보여 준다
+  const hp = hist && !prev && !r.empty ? H.points.filter((p) => p.month >= r.from && p.month <= r.to) : [];
+  const hDelta = hp.length > 1 ? { from: hp[0].month, d: applyScope(hp.at(-1).cost).net - applyScope(hp[0].cost).net } : null;
   const fs = flowStats();
   const cover = fs.expense ? sum.liquid / fs.expense : null;
   const debtRatio = sum.assets ? (sum.debt / sum.assets) * 100 : 0;
@@ -116,8 +121,8 @@ function viewAsset(main, months, opts = {}) {
   const finTotal = finGroups.reduce((s, g) => s + sum.groups[g], 0);
   const loans = snap.loans || [];
   const mi = monthlyInterest(loans);
-  const trend = netWorthTrendHtml(r, w, shownGroups);
-  const change = netWorthChangeHtml(r, w, shownGroups);
+  const trend = hist ? historyTrendHtml(r, H, shownGroups) : netWorthTrendHtml(r, w, shownGroups);
+  const change = hist ? historyChangeHtml(r, H, shownGroups) : netWorthChangeHtml(r, w, shownGroups);
   const loanRows = loans.map((l) => {
     const d = l.maturity ? dday(l.maturity) : null;
     return `<tr><td>${esc(l.name)}<div class="muted small">${esc(l.lender)} · ${esc(l.kind)}</div></td><td class="r nowrap">${won(l.balance)}</td><td class="r nowrap">${l.rate == null ? '-' : `${l.rate}%`}</td><td class="r nowrap">${won((l.balance * (l.rate || 0)) / 1200)}</td><td class="nowrap">${l.maturity || '-'}${d != null ? ` <span class="pill ${d <= 180 ? 'neg' : ''}">${d >= 0 ? `D-${d}` : '만기 지남'}</span>` : ''}</td><td class="r nowrap">${l.principal ? pct((1 - l.balance / l.principal) * 100) : '-'}</td></tr>`;
@@ -127,9 +132,10 @@ function viewAsset(main, months, opts = {}) {
   <header class="page-head"><h1>${home ? '우리 자산 현황' : '자산'}</h1><div class="row">${home ? '' : modeTabs()}</div></header>
   ${scopeBar()}
   ${periodBar(r, { what: '자산 추이·변화 분석' })}
-  <p class="muted small">기준 시점 <b>${monthLabel(sum.month)}</b> 스냅샷(뱅샐 추출 ${esc(fmtDateTime(snap.exportedAt))}) · 지분·제외 보정 반영${snap.source ? ` · ${esc(snap.source)}` : ''}${r.to && sum.month < r.to ? ` · 기간 끝(${ymFull(r.to)})과 가장 가까운 앞선 스냅샷` : ''}</p>
+  ${historyNoteHtml(H)}
+  <p class="muted small">아래 요약 숫자의 기준 시점 <b>${monthLabel(sum.month)}</b> 스냅샷(뱅샐 추출 ${esc(fmtDateTime(snap.exportedAt))}) · 지분·제외 보정 반영${snap.source ? ` · ${esc(snap.source)}` : ''}${!w.end ? ` · <span class="warn">선택 기간 안에 실제 스냅샷이 없어 가장 최근 스냅샷으로 표시(추이는 추정값)</span>` : r.to && sum.month < r.to ? ` · 기간 끝(${ymFull(r.to)})과 가장 가까운 앞선 스냅샷` : ''}</p>
   <section class="kpis">
-    <div class="kpi hero"><div class="k-label">${sum.scoped ? `순자산 · ${esc(scopeLabel())}` : '순자산'}</div><div class="k-val">${man(sum.net)}원</div>${prev ? `<span class="delta ${sum.net >= prev.net ? 'good' : 'bad'}">${ym(prev.month)} 대비 ${sMan(sum.net - prev.net)} (${sPct(prev.net ? ((sum.net - prev.net) / Math.abs(prev.net)) * 100 : null)})</span>` : '<span class="delta">기간 안 비교 시점 없음</span>'}${sum.scoped ? `<span class="delta">전체 순자산 ${man(sum.fullNet)}</span>` : ''}</div>
+    <div class="kpi hero"><div class="k-label">${sum.scoped ? `순자산 · ${esc(scopeLabel())}` : '순자산'}</div><div class="k-val">${man(sum.net)}원</div>${prev ? `<span class="delta ${sum.net >= prev.net ? 'good' : 'bad'}">${ym(prev.month)} 대비 ${sMan(sum.net - prev.net)} (${sPct(prev.net ? ((sum.net - prev.net) / Math.abs(prev.net)) * 100 : null)})</span>` : hDelta ? `<span class="delta ${hDelta.d >= 0 ? 'good' : 'bad'}">${ym(hDelta.from)} 대비 ${sMan(hDelta.d)} · 원가 기준(추정 포함)</span>` : '<span class="delta">기간 안 비교 시점 없음</span>'}${sum.scoped ? `<span class="delta">전체 순자산 ${man(sum.fullNet)}</span>` : ''}</div>
     <div class="kpi"><div class="k-label">${sum.scoped ? '범위 자산' : '총자산'}</div><div class="k-val">${man(sum.assets)}원</div><span class="delta">금융자산 ${man(finTotal)} · 실물 ${man(sum.groups.부동산 + sum.groups['차량·동산'])}</span></div>
     <div class="kpi"><div class="k-label">총부채</div><div class="k-val neg">${man(sum.debt)}원</div><span class="delta">자산 대비 ${pct(debtRatio)} · 월 이자 약 ${man(mi)}</span></div>
     <div class="kpi"><div class="k-label">유동자산 (현금성+저축)</div><div class="k-val ${cover != null && cover < 3 ? 'warn' : ''}">${man(sum.liquid)}원</div><span class="delta">${cover != null ? `월평균 지출의 ${cover.toFixed(1)}개월분` : '가계부를 넣으면 비상금 개월 수 계산'}</span></div>
@@ -149,6 +155,7 @@ function viewAsset(main, months, opts = {}) {
   ${accountsCard(sum)}`}`;
   bindModeTabs();
   bindNwMode();
+  bindHistory();
   bindScopeBar();
   bindAccountsCard();
   if (home) bindHome();

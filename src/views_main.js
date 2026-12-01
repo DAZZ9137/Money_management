@@ -100,7 +100,7 @@ function homeCards(snap, sum) {
 function homeBottom() {
   const st = S.store;
   const flow = monthlyCashflow(st.transactions, st.flags);
-  const hr = periodRange('home', snapSummaries().map((x) => x.sum.month), { def: 'all' });
+  const hr = periodRange('home', assetMonths(), { def: 'all' });
   const inR = hr.from ? flow.filter((x) => x.month >= hr.from && x.month <= hr.to) : [];
   const f12 = inR.length ? inR : flow.slice(-12);
   const issues = findIssues();
@@ -151,6 +151,7 @@ function cashAccounts(el) {
     <section class="card"><h2>계좌별 잔액</h2>${hbars(nonzero.slice(0, 15).map((i) => ({ name: i.name, amount: i.value })), { total })}</section>
     <section class="card flush"><div class="pad"><h2>구분별</h2></div><div class="scroll"><table class="tbl num"><tbody>${groups.map((g) => `<tr class="sel"><td><b>${esc(g)}</b></td><td><b>${won(by(g).reduce((s, i) => s + i.value, 0))}</b></td></tr>${by(g).map((i) => `<tr><td>${esc(i.name)}</td><td>${won(i.value)}</td></tr>`).join('')}`).join('')}</tbody></table></div></section>
   </div>
+  ${restoreCardHtml()}
   ${linkRow('finance', '금리 높은 예적금 찾기')}`;
 }
 
@@ -558,7 +559,7 @@ function viewBroker(el) {
     return;
   }
   const A = brokerAnalysis();
-  const r = periodRange('invest', Object.keys(A.months), { def: '1y' });
+  const r = periodRange('invest', Object.keys(A.months), { def: 'all' });
   const ySel = r.p === 'all' ? 'all' : 'p';
   const accts = Object.keys(A.accts).sort();
   const aSel = accts.includes(S.ui.brAcct) ? S.ui.brAcct : 'all';

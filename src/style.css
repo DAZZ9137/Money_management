@@ -466,3 +466,7 @@ main { container-type: inline-size; }
 .seg { max-width: 100%; flex-wrap: wrap; }
 .subtabs { flex-wrap: wrap; }
 .dlegend { max-width: 440px; }
+/* 과거 월말 잔액 표: 계좌 이름 열 고정 */
+.restore-tbl td:first-child, .restore-tbl th:first-child { position: sticky; left: 0; background: var(--panel); min-width: 150px; z-index: 1; }
+.restore-tbl tr.sel td:first-child { background: var(--sel); }
+.note + .note { margin-top: 6px; }

@@ -665,8 +665,9 @@ export function mergeLedger(existing, incoming, range) {
   return [...kept, ...incoming].sort((a, b) => a.d.localeCompare(b.d));
 }
 export function ledgerRange(name) {
-  const m = /(\d{4}-\d{2}-\d{2})\s*~\s*(\d{4}-\d{2}-\d{2})/.exec(name || '');
-  return m ? { from: m[1], to: m[2] } : null;
+  // '2025-01-01~2025-12-31' 형태. 업로드하면서 '~'가 빠진 이름(…2025-01-012025-12-31.zip)도 읽는다
+  const m = /(\d{4}-\d{2}-\d{2})\s*~\s*(\d{4}-\d{2}-\d{2})/.exec(name || '') || /(\d{4}-\d{2}-\d{2})(\d{4}-\d{2}-\d{2})/.exec(name || '');
+  return m && m[1] <= m[2] ? { from: m[1], to: m[2] } : null;
 }
 
 const normParty = (s) => String(s || '').replace(/\(주\)|㈜|주식회사|_주$/g, '').replace(/[0-9_\-.()\s*]+/g, '').trim().slice(0, 16) || '(내용 없음)';

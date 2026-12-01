@@ -16,8 +16,11 @@ const curMonth = () => today().slice(0, 7);
 const ym = (m) => (m ? `${m.slice(2, 4)}.${m.slice(5, 7)}` : '-');
 const ymFull = (m) => (m ? `${m.slice(0, 4)}.${m.slice(5, 7)}` : '-');
 
-function periodState(key, def = '1y') {
+// 기본 기간은 '전체'(가계부·내역이 시작된 달 ~ 지난달). v0.11에서 기본값이 바뀌면서 예전 버전이 남긴 기간 선택은 한 번 비운다.
+const PERIOD_VER = 2;
+function periodState(key, def = 'all') {
   const P = ((S.profile ||= {}).periods ||= {});
+  if (P.ver !== PERIOD_VER) { for (const k of Object.keys(P)) delete P[k]; P.ver = PERIOD_VER; }
   if (P.link) return (P._all ||= { p: def });
   return (P[key] ||= { p: def });
 }
@@ -32,7 +35,7 @@ const autoUnit = (span) => (span <= 24 ? 'm' : span <= 72 ? 'q' : 'y');
  * complete: 진행 중인 이번 달을 기본 제외(현금흐름처럼 한 달이 끝나야 비교가 맞는 지표)
  * 반환 { key, p, from, to, span, months[](데이터 있는 달), set, unit, dataFrom, dataTo, clipped, curExcluded, curIncluded }
  */
-function periodRange(key, avail, { def = '1y', complete = false } = {}) {
+function periodRange(key, avail, { def = 'all', complete = false } = {}) {
   const st = periodState(key, def);
   const a = [...new Set(avail)].filter(Boolean).sort();
   const base = { key, p: st.p, unitSel: st.unit || 'auto', complete };
@@ -58,6 +61,15 @@ function prevRange(r, avail) {
   const to = addMonths(r.from, -1), from = addMonths(r.from, -r.span);
   const months = avail.filter((m) => m >= from && m <= to);
   return months.length ? { from, to, months, set: new Set(months), span: r.span } : null;
+}
+/** 변화 비교 기준: 직전 같은 길이 기간이 있으면 그것, 없으면(전체 기간처럼 앞선 자료가 없을 때) 선택 기간의 앞 절반과 뒤 절반 */
+function changeBasis(r, p) {
+  if (p) return { cur: r, prev: p, half: false };
+  const n = r.months?.length || 0;
+  if (n < 4) return null;
+  const k = Math.floor(n / 2);
+  const mk = (ms) => ({ months: ms, set: new Set(ms), from: ms[0], to: ms.at(-1), span: ms.length });
+  return { cur: mk(r.months.slice(n - k)), prev: mk(r.months.slice(0, n - k)), half: true };
 }
 /** 집계 단위별 묶음 */
 function bucketsOf(months, unit) {
@@ -128,7 +140,7 @@ document.addEventListener('change', async (e) => {
   else if (e.target.matches('[data-pt]')) await setPeriod(key, { to: e.target.value });
   else if (e.target.matches('[data-plink]')) {
     const P = (S.profile.periods ||= {});
-    if (e.target.checked) { P._all = { ...(P[key] || { p: '1y' }) }; P.link = true; } else { P[key] = { ...(P._all || { p: '1y' }) }; P.link = false; }
+    if (e.target.checked) { P._all = { ...(P[key] || { p: 'all' }) }; P.link = true; } else { P[key] = { ...(P._all || { p: 'all' }) }; P.link = false; }
     await DB.set(kP(), S.profile);
   } else return;
   renderApp();
@@ -189,7 +201,7 @@ function comboChart({ labels, lines = [], bars = [], height = 240, money = true,
       : pts.reduce((acc, p, i) => (p ? acc + `${acc && pts[i - 1] ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}` : acc), '');
     if (s.area && pts.filter(Boolean).length > 1 && (s.span || pts.every((p) => p) )) { const fp = pts.filter(Boolean); g += `<path class="s${j}" d="${d}L${fp.at(-1)[0]},${sl.y(Math.max(sl.lo, 0))}L${fp[0][0]},${sl.y(Math.max(sl.lo, 0))}Z" fill="${s.color}" opacity=".10"/>`; }
     g += `<path class="s${j}" d="${d}" fill="none" stroke="${s.color}" stroke-width="2.2" ${s.dash ? 'stroke-dasharray="5 4"' : ''}/>`;
-    pts.forEach((p, i) => { if (p && (labels.length <= 40 || i === pts.length - 1)) g += `<circle class="s${j}" cx="${p[0]}" cy="${p[1]}" r="${labels.length > 24 ? 2.2 : 3.2}" fill="${s.color}"><title>${esc(labels[i])} ${esc(s.name)} ${f(s.values[i])}${money ? '원' : ''}</title></circle>`; });
+    pts.forEach((p, i) => { if (p && (s.big || labels.length <= 40 || i === pts.length - 1)) g += `<circle class="s${j}" cx="${p[0]}" cy="${p[1]}" r="${s.big ? 5.5 : labels.length > 24 ? 2.2 : 3.2}" fill="${s.color}"${s.big ? ' stroke="var(--panel)" stroke-width="1.5"' : ''}><title>${esc(labels[i])} ${esc(s.name)} ${f(s.values[i])}${money ? '원' : ''}</title></circle>`; });
   });
   const every = Math.ceil(n / (narrow ? 6 : 12));
   labels.forEach((lab, i) => { if (i % every === 0 || i === n - 1) g += `<text x="${cx(i)}" y="${H - 10}" class="tick" text-anchor="middle">${esc(lab)}</text>`; });

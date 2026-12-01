@@ -478,6 +478,10 @@ main { container-type: inline-size; }
 .seg { max-width: 100%; flex-wrap: wrap; }
 .subtabs { flex-wrap: wrap; }
 .dlegend { max-width: 440px; }
+/* 과거 월말 잔액 표: 계좌 이름 열 고정 */
+.restore-tbl td:first-child, .restore-tbl th:first-child { position: sticky; left: 0; background: var(--panel); min-width: 150px; z-index: 1; }
+.restore-tbl tr.sel td:first-child { background: var(--sel); }
+.note + .note { margin-top: 6px; }
 
 </style>
 </head>
@@ -1153,8 +1157,9 @@ function mergeLedger(existing, incoming, range) {
   return [...kept, ...incoming].sort((a, b) => a.d.localeCompare(b.d));
 }
 function ledgerRange(name) {
-  const m = /(\d{4}-\d{2}-\d{2})\s*~\s*(\d{4}-\d{2}-\d{2})/.exec(name || '');
-  return m ? { from: m[1], to: m[2] } : null;
+  // '2025-01-01~2025-12-31' 형태. 업로드하면서 '~'가 빠진 이름(…2025-01-012025-12-31.zip)도 읽는다
+  const m = /(\d{4}-\d{2}-\d{2})\s*~\s*(\d{4}-\d{2}-\d{2})/.exec(name || '') || /(\d{4}-\d{2}-\d{2})(\d{4}-\d{2}-\d{2})/.exec(name || '');
+  return m && m[1] <= m[2] ? { from: m[1], to: m[2] } : null;
 }
 
 const normParty = (s) => String(s || '').replace(/\(주\)|㈜|주식회사|_주$/g, '').replace(/[0-9_\-.()\s*]+/g, '').trim().slice(0, 16) || '(내용 없음)';
@@ -2126,6 +2131,376 @@ function holdingsCheck(statementHoldings, positions) {
   return { ok: ok.length, diff, prior };
 }
 
+// 셀프자산관리 history — 과거 잔액 복원(뱅샐 가계부 내역 역산)과 원가 기준 추정 순자산. 브라우저와 Node(검증용) 공용, 외부 라이브러리 없음.
+// 원리: 뱅샐 내보내기의 잔액은 '내보낸 시각'의 값 하나뿐이다. 그 잔액에서 이후 입출금을 거꾸로 빼면 과거 월말 잔액이 나온다.
+//       분류(수입·지출·이체)는 쓰지 않고 날짜·금액 부호·결제수단(어느 계좌인지)만 쓴다.
+
+
+const hxPad = (n) => String(n).padStart(2, '0');
+const hxAddM = (ym, n) => {
+  let [y, m] = ym.split('-').map(Number);
+  m += n;
+  y += Math.floor((m - 1) / 12);
+  m = ((((m - 1) % 12) + 12) % 12) + 1;
+  return `${y}-${hxPad(m)}`;
+};
+const hxDiffM = (a, b) => (+b.slice(0, 4) - +a.slice(0, 4)) * 12 + (+b.slice(5, 7) - +a.slice(5, 7));
+const hxEnd = (ym) => `${ym}-${hxPad(new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7), 0)).getUTCDate())}T23:59`;
+const hxName = (s) => String(s || '').replace(/\s+/g, '');
+const hxDay = (d) => Math.floor(Date.parse(`${d.slice(0, 10)}T00:00:00Z`) / 864e5);
+
+// ───────── 스냅샷의 실제 시점 ─────────
+/** 스냅샷 잔액의 실제 시점: 뱅샐에서 내보낸 시각(없으면 기준월 말) */
+const snapAsOf = (s) => (s.exportedAt ? s.exportedAt.slice(0, 16) : hxEnd(s.month));
+/** 내보낸 시각으로 본 기준월(1~7일이면 전월) */
+const snapNaturalMonth = (s) => (s.exportedAt ? snapshotMonth(s.exportedAt) : s.month);
+/** 기준월이 내보낸 달과 두 달 이상 어긋난 스냅샷: 잔액은 내보낸 날 값이라 그 달의 자산으로 볼 수 없다 */
+const snapMisdated = (s) => Math.abs(hxDiffM(s.month, snapNaturalMonth(s))) > 1;
+/**
+ * 화면·계산에 쓰는 스냅샷 목록. 기준월이 어긋난 스냅샷은 내보낸 달로 바로잡고, 같은 달이 여럿이면 가장 늦게 내보낸 것을 쓴다.
+ * 반환 { list[], fixed[{label, month, exportedAt, source}] } — 저장된 데이터는 바꾸지 않는다.
+ */
+function effectiveSnapshots(snaps = []) {
+  const by = new Map(), fixed = [];
+  for (const s of snaps) {
+    const mis = snapMisdated(s);
+    const month = mis ? snapNaturalMonth(s) : s.month;
+    if (mis) fixed.push({ label: s.month, month, exportedAt: s.exportedAt, source: s.source || '' });
+    const cur = by.get(month);
+    if (!cur || (s.exportedAt || '') > (cur.exportedAt || '')) by.set(month, mis ? { ...s, month, labelMonth: s.month } : s);
+  }
+  return { list: [...by.values()].sort((a, b) => a.month.localeCompare(b.month)), fixed };
+}
+
+// ───────── 계좌 잔액 복원 ─────────
+const HX_CARD = /카드|card|체크|신용/i;
+const HX_PAY = /페이|pay|머니|포인트|point|캐시|상품권/i;
+/** 은행 계좌에서 나간 돈이 다른 자산군으로 옮겨 간 것으로 보는 이체(내용 기준). 그 자산군의 과거 값을 그만큼 줄인다 */
+const HX_FLOW = [
+  ['투자', /증권|키움|미래에셋|한국투자|NH투자|업비트|빗썸|코인원|코빗|두나무|ISA|CMA|위탁/i],
+  ['연금', /연금|IRP|퇴직/i],
+];
+/** 이름은 비슷하지만 자산 이동이 아닌 것: 보험료(○○생명·화재), 국민연금 납부 */
+const HX_NOT_FLOW = /생명|화재|손해|손보|보험|국민연금/;
+
+/** rows(날짜 오름차순)에서 각 달 말 이후 ~ at 이하 금액 합. monthsDesc는 내림차순 */
+function hxAfter(rows, at, monthsDesc, val = (r) => r.a) {
+  let i = rows.length - 1, acc = 0;
+  const out = new Map();
+  while (i >= 0 && rows[i].d > at) i--;
+  for (const m of monthsDesc) {
+    const end = hxEnd(m);
+    while (i >= 0 && rows[i].d > end) { acc += val(rows[i]); i--; }
+    out.set(m, acc);
+  }
+  return out;
+}
+/** 스냅샷의 복원 대상 계좌(현금성·저축 자산). 이름이 같은 계좌는 합친다(결제수단 이름만으로는 구분할 수 없음) */
+function hxAccounts(snap, groups) {
+  const m = new Map();
+  for (const a of snap.accounts || []) {
+    if (a.side !== 'asset' || !groups.includes(a.group)) continue;
+    const k = hxName(a.name);
+    const o = m.get(k) || { k, name: a.name, group: a.group, amount: 0, n: 0, dup: false };
+    o.amount += a.amount; o.n++; if (a.dup) o.dup = true;
+    m.set(k, o);
+  }
+  return m;
+}
+
+/**
+ * snaps: effectiveSnapshots().list, ledger: 뱅샐 가계부 내역 {d,m,t,c,n,a,p}.
+ * 반환 {
+ *   ok, stop·notes(복원하지 못한 이유), gap(내역이 끊긴 달), from, to(복원한 달 범위), ledgerFrom, ledgerTo,
+ *   months[{ month, anchor(기준 스냅샷 월), at, bal{내역이 있는 계좌키: 월말 잔액}, flowAfter{투자, 연금} }] (오름차순, 실제 스냅샷이 없는 달만),
+ *   accounts[{ k, name, group, method('ledger'|'static'), rows, amount, dup }],
+ *   flowByMonth{투자{월: 순이체}, 연금{…}}, unmatched[{ name, kind, rows, in, out }], checks[{ from, to, rows[], abs, base }], negatives[{ name, min, month }](복원 잔액이 음수가 되는 계좌)
+ * }
+ */
+function restoreBalances(snaps, ledger, { groups = ['현금성', '저축'] } = {}) {
+  const obs = (snaps || []).map((s) => ({ snap: s, month: s.month, at: snapAsOf(s) })).sort((a, b) => a.at.localeCompare(b.at));
+  const res = { ok: false, stop: '', from: null, to: null, ledgerFrom: null, ledgerTo: null, months: [], accounts: [], unmatched: [], checks: [], negatives: [], notes: [], gap: null, obs: obs.map((o) => ({ month: o.month, at: o.at })) };
+  if (!obs.length) return { ...res, stop: '뱅샐 스냅샷이 없습니다.' };
+  if (!ledger?.length) return { ...res, stop: '뱅샐 가계부 내역이 없습니다.' };
+  const rows = [...ledger].sort((a, b) => a.d.localeCompare(b.d));
+  res.ledgerFrom = rows[0].d.slice(0, 10); res.ledgerTo = rows.at(-1).d.slice(0, 10);
+  const first = new Map(), byP = new Map();
+  for (const r of rows) {
+    if (!first.has(r.m)) first.set(r.m, r.d);
+    const k = hxName(r.p);
+    if (!byP.has(k)) byP.set(k, []);
+    byP.get(k).push(r);
+  }
+  const obsMonths = new Set(obs.map((o) => o.month));
+  const acctSets = obs.map((o) => hxAccounts(o.snap, groups));
+  const recon = new Set(acctSets.flatMap((m) => [...m.keys()]).filter((k) => byP.has(k)));
+
+  // 은행 → 투자·연금으로 옮긴 돈: 복원 대상 계좌의 이체 중 내 계좌끼리 짝지어지지 않은 것
+  const tr = rows.filter((r) => r.t === '이체' && recon.has(hxName(r.p)));
+  const paired = new Set(), byAmt = new Map();
+  for (const r of tr) { const k = Math.round(Math.abs(r.a)); if (!byAmt.has(k)) byAmt.set(k, []); byAmt.get(k).push(r); }
+  for (const r of tr) {
+    if (paired.has(r) || r.a >= 0) continue;
+    const u = (byAmt.get(Math.round(-r.a)) || []).find((x) => !paired.has(x) && x.a > 0 && x.p !== r.p && Math.abs(hxDay(x.d) - hxDay(r.d)) <= 1);
+    if (u) { paired.add(r); paired.add(u); }
+  }
+  const flowRows = Object.fromEntries(HX_FLOW.map(([g]) => [g, []]));
+  for (const r of tr) {
+    if (paired.has(r)) continue;
+    const g = r.c === '투자' ? '투자' : HX_NOT_FLOW.test(r.n) ? null : HX_FLOW.find(([, rx]) => rx.test(r.n))?.[0];
+    if (g) flowRows[g].push(r);
+  }
+
+  const info = new Map();
+  const ledgerFirst = rows[0].m;
+  let gap = null;   // 내역이 중간에 끊긴 달(그 앞은 복원 불가)
+  const notes = [];
+  for (let i = obs.length - 1; i >= 0; i--) {
+    const o = obs[i], accts = acctSets[i], atM = o.at.slice(0, 7);
+    for (const a of accts.values()) if (!info.has(a.k)) info.set(a.k, { k: a.k, name: a.name, group: a.group, method: byP.has(a.k) ? 'ledger' : 'static', rows: byP.get(a.k)?.length || 0, amount: a.amount, dup: a.dup, merged: a.n > 1 });
+    // 잔액 시점까지 내역이 이어지는지: 잔액 시점이 속한 달에 내역이 있거나, 월초(7일 이내)에 내보낸 경우
+    const atOk = (first.has(atM) && first.get(atM) <= o.at) || +o.at.slice(8, 10) <= 7;
+    if (!atOk) { notes.push(`${o.at.slice(0, 10)}에 내보낸 잔액과 이어지는 ${atM.replace('-', '.')} 내역이 없습니다. 그 기간이 들어 있는 뱅샐 파일을 넣어 주세요.`); continue; }
+    // 검증: 바로 앞 스냅샷 시점으로 되돌린 잔액과 그 스냅샷의 실제 잔액 비교
+    if (i > 0) {
+      const p = obs[i - 1], pa = acctSets[i - 1];
+      let chain = true;
+      for (let k = hxAddM(atM, -1); k > p.at.slice(0, 7); k = hxAddM(k, -1)) if (!first.has(k)) { chain = false; break; }
+      if (chain) {
+        const cr = [];
+        for (const a of accts.values()) {
+          if (!byP.has(a.k)) continue;
+          const moved = byP.get(a.k).reduce((s, r) => (r.d > p.at && r.d <= o.at ? s + r.a : s), 0);
+          const actual = pa.get(a.k)?.amount ?? null;
+          cr.push({ name: a.name, restored: a.amount - moved, actual, diff: a.amount - moved - (actual || 0), absent: actual == null });
+        }
+        cr.sort((x, y) => Math.abs(y.diff) - Math.abs(x.diff));
+        res.checks.push({ from: p.at, to: o.at, fromMonth: p.month, toMonth: o.month, rows: cr, abs: cr.reduce((s, x) => s + Math.abs(x.diff), 0), base: cr.reduce((s, x) => s + Math.abs(x.actual || 0), 0) });
+      }
+    }
+    const lower = i > 0 ? obs[i - 1].month : null;
+    const list = [];
+    for (let m = hxAddM(atM, -1); ; m = hxAddM(m, -1)) {
+      if (!first.has(m)) { if (m > ledgerFirst && (!gap || m > gap)) gap = m; break; }   // 그 달 내역이 없으면 더 앞은 계산할 수 없다(내역 시작 전의 기초 잔액 달은 싣지 않음)
+      if (lower && m <= lower) break;
+      if (m < o.month && !obsMonths.has(m)) list.push(m);
+    }
+    if (!list.length) continue;
+    const after = new Map([...accts.values()].filter((a) => byP.has(a.k)).map((a) => [a.k, hxAfter(byP.get(a.k), o.at, list)]));
+    const flowAfter = Object.fromEntries(Object.entries(flowRows).map(([g, fr]) => [g, hxAfter(fr, o.at, list, (r) => -r.a)]));
+    for (const mm of list) {
+      const bal = {};   // 내역이 있는 계좌만(내역이 없는 계좌는 스냅샷 값을 그대로 쓴다)
+      for (const [k, mp] of after) bal[k] = accts.get(k).amount - mp.get(mm);
+      res.months.push({ month: mm, anchor: o.month, at: o.at, bal, flowAfter: Object.fromEntries(Object.entries(flowAfter).map(([g, mp]) => [g, mp.get(mm)])) });
+    }
+  }
+  res.months.sort((a, b) => a.month.localeCompare(b.month));
+  // 달별 은행 → 투자·연금 순이체(마지막 스냅샷 시각까지)
+  const lastAt = obs.at(-1).at;
+  res.flowByMonth = Object.fromEntries(Object.entries(flowRows).map(([g, fr]) => { const o = {}; for (const r of fr) if (r.d <= lastAt) o[r.m] = (o[r.m] || 0) - r.a; return [g, o]; }));
+  // 복원한 잔액이 음수가 되는 일반 계좌: 그 계좌에서 나간 돈의 내역이 일부 빠졌다는 신호(예: 체크카드 결제가 카드 쪽에만 기록)
+  for (const a of info.values()) {
+    if (a.method !== 'ledger') continue;
+    let min = a.amount, minMonth = null, peak = Math.abs(a.amount);
+    for (const m of res.months) if (a.k in m.bal) { const v = m.bal[a.k]; peak = Math.max(peak, Math.abs(v)); if (v < min) { min = v; minMonth = m.month; } }
+    a.min = min; a.minMonth = minMonth;
+    a.negative = !a.dup && a.amount >= 0 && min < -Math.max(100000, peak * 0.01);
+  }
+  res.negatives = [...info.values()].filter((a) => a.negative).sort((a, b) => a.min - b.min).map((a) => ({ name: a.name, min: a.min, month: a.minMonth }));
+  res.accounts = [...info.values()].sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+  // 복원에 쓰지 못한 결제수단: 카드·간편결제, 지금 뱅샐 자산 목록에 없는 계좌(해지 등), 다른 자산군 계좌
+  const last = obs.at(-1).snap;
+  const others = new Map((last.accounts || []).map((a) => [hxName(a.name), a]));
+  for (const [k, list] of byP) {
+    if (info.has(k)) continue;
+    const oa = others.get(k);
+    const name = list[0].p || '(결제수단 없음)';
+    const kind = oa ? (oa.side === 'debt' ? '부채 계좌' : `${oa.group} 계좌`) : HX_CARD.test(name) ? '카드' : HX_PAY.test(name) ? '간편결제·포인트' : '뱅샐 자산 목록에 없음';
+    res.unmatched.push({ name, kind, rows: list.length, in: list.reduce((s, r) => s + (r.a > 0 ? r.a : 0), 0), out: list.reduce((s, r) => s + (r.a < 0 ? -r.a : 0), 0) });
+  }
+  res.unmatched.sort((a, b) => b.in + b.out - (a.in + a.out));
+  res.ok = res.months.length > 0;
+  res.from = res.months[0]?.month || null; res.to = res.months.at(-1)?.month || null;
+  res.gap = gap;
+  res.notes = notes;
+  if (gap) notes.push(`${gap.replace('-', '.')} 내역이 빠져 있어 그 앞 기간은 복원하지 못했습니다. 그 기간이 들어 있는 뱅샐 파일을 넣어 주세요.`);
+  res.stop = notes[0] || '';
+  return res;
+}
+
+// ───────── 부동산 이력 → 원가 기준 자산·보증금·대출 ─────────
+const HX_LOAN = /(주담대|주택담보대출|담보대출|전세자금대출|전세대출|대출)\s*([\d.,]+)\s*(억|천만|만)/;
+const hxUnit = { 억: 1e8, 천만: 1e7, 만: 1e4 };
+/**
+ * 부동산 카드(props)와 거래 이력(events)에서 기간별 보유 내역을 만든다.
+ * 반환 [{ name, bsName, kind('own'|'lease'), from, to, cost, deposits[{date, amount}], loans[{from, to, amount, label, src}] }]
+ */
+function estateHoldings(props = [], events = []) {
+  const out = [];
+  const derived = estateFromEvents(events || []);
+  const leases = derived.filter((o) => o.leaseDeposit && !o.buyDate).sort((a, b) => a.leaseDate.localeCompare(b.leaseDate));
+  for (const o of derived) {
+    const prop = (props || []).find((p) => samePlace(p.name, o.name) || samePlace(p.bsName || '', o.name));
+    const h = { name: o.name, bsName: prop?.bsName || null, deposits: [], loans: [] };
+    if (o.buyDate) {
+      h.kind = 'own'; h.from = o.buyDate; h.to = o.sellDate || prop?.sellDate || null; h.cost = o.buyPrice || prop?.buyPrice || null;
+      for (const e of o.events) if (/전세|월세/.test(e.kind) && e.amount && e.date >= o.buyDate) h.deposits.push({ date: e.date, amount: e.amount });
+      if (!h.deposits.length && prop?.tenantDeposit) h.deposits.push({ date: h.from, amount: prop.tenantDeposit });
+    } else if (o.leaseDeposit) {
+      const i = leases.indexOf(o);
+      h.kind = 'lease'; h.from = o.leaseDate; h.to = i >= 0 && i < leases.length - 1 ? leases[i + 1].leaseDate : null; h.cost = o.leaseDeposit;
+    } else continue;
+    for (const e of o.events) {
+      if (e.kind === '대출 실행' && e.amount) h.loans.push({ from: e.date, to: null, amount: e.amount, label: `${o.name} 대출`, src: '이력' });
+      else if (e.kind === '대출 상환') {
+        const l = [...h.loans].reverse().find((x) => !x.to);
+        if (!l) continue;
+        l.to = e.date;
+        if (e.amount && e.amount < l.amount) h.loans.push({ from: e.date, to: null, amount: l.amount - e.amount, label: l.label, src: '이력' });
+      } else if (e.kind !== '매도' && !/상환/.test(e.memo || '')) {
+        const m = HX_LOAN.exec(e.memo || '');
+        if (m) h.loans.push({ from: e.date, to: null, amount: Math.round(parseFloat(m[2].replace(/,/g, '')) * hxUnit[m[3]]), label: `${o.name} ${m[1]}`, src: '메모' });
+      }
+    }
+    for (const l of h.loans) l.to ||= h.to;   // 팔거나 이사하면 그 대출도 끝난 것으로 본다
+    out.push(h);
+  }
+  for (const p of props || []) {
+    if (out.some((h) => samePlace(h.name, p.name) || (p.bsName && h.bsName === p.bsName))) continue;
+    if (p.buyDate && p.buyPrice) out.push({ name: p.name, bsName: p.bsName || null, kind: 'own', from: p.buyDate, to: p.sellDate || null, cost: p.buyPrice, deposits: p.tenantDeposit ? [{ date: p.buyDate, amount: p.tenantDeposit }] : [], loans: [] });
+  }
+  return out;
+}
+const hxActive = (x, m) => x.from.slice(0, 7) <= m && (!x.to || x.to.slice(0, 7) > m);
+const hxDeposit = (h, m) => (hxActive(h, m) ? [...h.deposits].filter((d) => d.date.slice(0, 7) <= m).sort((a, b) => a.date.localeCompare(b.date)).at(-1)?.amount || 0 : 0);
+
+// ───────── 원가 기준 월별 자산 구성 (추정) ─────────
+/**
+ * 기준 스냅샷(anchor)의 항목에서 출발해 month 시점의 자산·부채를 원가 기준으로 다시 만든다.
+ *  - 현금성·저축: bal(복원한 월말 잔액; 없으면 스냅샷 값 그대로)
+ *  - 투자: 매입원금 기준(평가손익을 뺀 값)에서 이후 은행→증권 순이체를 뺀 값, 연금: 이후 납입을 뺀 값
+ *  - 부동산: 거래 이력이 있으면 매입가·낸 보증금(그 달에 보유 중일 때만), 없으면 현재 값 그대로
+ *  - 부채: 대출 신규일 이전은 0, 받은 보증금·지난 대출은 이력대로, 마이너스통장은 복원한 잔액
+ * 반환 { month, est, anchor, groups, assets, debt, net, liquid, detail[{side, group, name, value, how}] }
+ */
+function costBasisAt(anchor, month, { cfg = {}, bal = null, flowAfter = null, holdings = [], est = true } = {}) {
+  const base = snapshotSummary({ ...anchor, month }, cfg);
+  const detail = [];
+  const add = (side, group, name, value, how) => { if (Math.round(value) !== 0) detail.push({ side, group, name, value, how }); };
+  const usedBal = new Set();
+  let minusDebt = null;   // 마이너스통장: [부채 쪽 금액(반올림), 복원한 잔액]
+  const usedH = new Set();
+  const matchH = (name) => holdings.find((h) => h.bsName === name || samePlace(name, h.name));
+  const gain = (anchor.holdings || []).reduce((s, h) => s + (h.value - h.principal), 0);
+  let invest = 0, pension = 0;
+  for (const it of base.items) {
+    if (it.side !== 'asset') continue;
+    const sh = (it.share ?? 100) / 100;
+    if (it.group === '현금성' || it.group === '저축') {
+      const k = hxName(it.name);
+      const has = bal && k in bal;
+      const b = has ? (usedBal.has(k) ? 0 : bal[k]) : it.amount;
+      usedBal.add(k);
+      const how = !bal ? '스냅샷 잔액' : has ? '뱅샐 내역 역산' : '현재 값 그대로(내역 없음)';
+      if (it.excluded && /마이너스통장/.test(it.excluded)) { minusDebt = [Math.round(-it.amount), b]; if (b > 0) add('asset', it.group, it.name, b * sh, how); continue; }
+      if (it.excluded) continue;
+      add('asset', it.group, it.name, b * sh, how);
+    } else if (it.excluded) continue;
+    else if (it.group === '투자') invest += it.value;
+    else if (it.group === '연금') pension += it.value;
+    else if (it.group === '부동산') {
+      const h = matchH(it.name);
+      if (!h) { add('asset', '부동산', it.name, it.value, '현재 값 그대로(이력 없음)'); continue; }
+      usedH.add(h);
+      if (!hxActive(h, month)) continue;
+      add('asset', '부동산', it.name, (h.cost ?? it.amount) * sh, h.cost == null ? '현재 시세(매입가 미입력)' : h.kind === 'lease' ? '낸 보증금(이력)' : '매입가(이력)');
+    } else add('asset', it.group, it.name, it.value, '현재 값 그대로');
+  }
+  if (invest) add('asset', '투자', '주식·예수금', Math.max(0, invest - gain - (flowAfter?.투자 || 0)), flowAfter?.투자 ? '매입원금 − 이후 증권계좌 순입금(뱅샐 내역·증권사 PDF)' : '매입원금 기준(평가손익 제외)');
+  if (pension) add('asset', '연금', '연금', Math.max(0, pension - (flowAfter?.연금 || 0)), flowAfter?.연금 ? '현재 값 − 이후 납입' : '현재 값 그대로');
+  // 스냅샷에 없는 지난 부동산(매도한 집, 이사 전 전세)
+  // 지금도 보유 중이라고 적혀 있는데 스냅샷 항목과 이름이 맞지 않는 것은 더하지 않는다(스냅샷 항목과 두 번 셀 수 있음)
+  for (const h of holdings) if (!usedH.has(h) && h.to && h.cost && hxActive(h, month)) add('asset', '부동산', h.name, h.cost, h.kind === 'lease' ? '낸 보증금(이력)' : '매입가(이력)');
+  // 부채
+  const loans = anchor.loans || [];
+  const debts = base.items.filter((it) => it.side === 'debt' && !it.excluded);
+  const hLoans = holdings.flatMap((h) => h.loans);
+  const covered = new Set();
+  for (const it of debts) {
+    if (minusDebt && Math.round(it.amount) === minusDebt[0]) { add('debt', '부채', it.name, Math.max(0, -minusDebt[1]) * ((it.share ?? 100) / 100), '뱅샐 내역 역산(마이너스통장)'); minusDebt = null; continue; }
+    const ln = loans.find((l) => hxName(l.name) === hxName(it.name)) || loans.find((l) => Math.round(l.balance) === Math.round(it.amount));
+    // 이력의 대출과 같은 금액이면 같은 대출로 보고 시작일을 가져온다(두 번 세지 않음)
+    const hl = hLoans.find((l) => !covered.has(l) && hxActive(l, anchor.month) && Math.abs(l.amount - it.amount) <= it.amount * 0.02);
+    if (hl) covered.add(hl);
+    const opened = ln?.opened || hl?.from || null;
+    if (opened && opened.slice(0, 7) > month) continue;
+    add('debt', '부채', it.name, it.value, opened ? `현재 잔액(신규 ${opened.slice(0, 7)})` : '현재 잔액 그대로');
+  }
+  for (const h of holdings) {
+    // 스냅샷 항목과 이름이 맞지 않는 보유 부동산은 자산을 현재 값 그대로 두므로 보증금도 최근 값 그대로 둔다
+    const tied = usedH.has(h) || !!h.to;
+    const dep = h.kind !== 'own' ? 0 : tied ? hxDeposit(h, month) : [...h.deposits].sort((a, b) => a.date.localeCompare(b.date)).at(-1)?.amount || 0;
+    if (dep) add('debt', '부채', `${h.name} 받은 보증금`, dep, tied ? '거래 이력' : '현재 값 그대로(이력과 이름이 맞지 않음)');
+    for (const l of h.loans) if (!covered.has(l) && l.to && hxActive(l, month)) add('debt', '부채', l.label, l.amount, `거래 이력(${l.src})`);   // 지금도 남은 대출은 스냅샷 부채가 기준
+  }
+  const groups = Object.fromEntries(BS_GROUPS.map((g) => [g, 0]));
+  let debt = 0;
+  for (const d of detail) { if (d.side === 'debt') debt += d.value; else groups[d.group] = (groups[d.group] || 0) + d.value; }
+  const assets = Object.values(groups).reduce((s, v) => s + v, 0);
+  return { month, est, anchor: anchor.month, date: null, groups, assets, debt, net: assets - debt, liquid: groups.현금성 + groups.저축, detail, items: [], invest: null };
+}
+
+/**
+ * 월별 자산 흐름: 실제 스냅샷이 있는 달은 실제 값(시세 기준)과 원가 기준 값을 함께, 없는 달은 원가 기준 추정값.
+ * list: [{ snap, sum }] (화면에서 쓰는 실제 스냅샷 요약), cfg: 지분·제외·직접 입력 항목(받은 보증금 제외), estate: { props, events }
+ * investFlows: { 월: 증권계좌 외부 순입금 } (증권사 거래내역 PDF가 있을 때). 뱅샐 내역에서 찾은 은행→증권 이체와 달마다 견줘 큰 쪽을 쓴다
+ *   (뱅샐 내역은 받는 쪽이 본인 이름으로만 적힌 이체를 놓치고, PDF는 그 증권사 것만 알기 때문)
+ * 반환 { points[{ month, est, sum, cost, snap? }], restore, holdings }
+ */
+function buildHistory({ list = [], ledger = [], cfg = {}, estate = {}, investFlows = null } = {}) {
+  const snaps = list.map((x) => x.snap);
+  const restore = restoreBalances(snaps, ledger);
+  const holdings = estateHoldings(estate.props, estate.events);
+  const loose = (estate.props || []).filter((p) => p.tenantDeposit && !['매도 완료', '임차 보증금', '거주 종료'].includes(p.role)
+    && !holdings.some((h) => h.kind === 'own' && h.deposits.length && (samePlace(h.name, p.name) || (p.bsName && h.bsName === p.bsName))))
+    .map((p) => ({ side: 'debt', name: `${p.name} 받은 보증금`, amount: p.tenantDeposit, share: 100 }));
+  cfg = { ...cfg, manual: [...(cfg.manual || []), ...loose] };
+  const bySnap = new Map(snaps.map((s) => [s.month, s]));
+  const points = [];
+  const led = restore.flowByMonth?.투자 || {};
+  const investAfter = (m) => {
+    if (!investFlows) return m.flowAfter.투자;
+    let sum = 0;
+    for (let k = hxAddM(m.month, 1); k <= m.at.slice(0, 7); k = hxAddM(k, 1)) { const a = led[k] || 0, b = investFlows[k] || 0; sum += Math.abs(b) > Math.abs(a) ? b : a; }
+    return sum;
+  };
+  for (const m of restore.months) {
+    const a = bySnap.get(m.anchor);
+    const cost = costBasisAt(a, m.month, { cfg, bal: m.bal, flowAfter: { ...m.flowAfter, 투자: investAfter(m) }, holdings });
+    points.push({ month: m.month, est: true, sum: cost, cost, anchor: m.anchor });
+  }
+  for (const x of list) points.push({ month: x.sum.month, est: false, sum: x.sum, cost: costBasisAt(x.snap, x.sum.month, { cfg, holdings, est: false }), snap: x.snap });
+  points.sort((a, b) => a.month.localeCompare(b.month));
+  return { points, restore, holdings };
+}
+
+/** 계좌별 월말 잔액 표: 복원한 달은 역산 값(내역 없는 계좌는 기준 스냅샷 값), 스냅샷이 있는 달은 실제 값 */
+function accountTable(snaps, restore) {
+  const by = new Map(snaps.map((s) => [s.month, hxAccounts(s, ['현금성', '저축'])]));
+  const est = new Map(restore.months.map((m) => [m.month, m]));
+  const months = [...new Set([...est.keys(), ...snaps.map((s) => s.month)])].sort();
+  const rows = restore.accounts.map((a) => ({ ...a, values: {} }));
+  for (const m of months) {
+    const e = est.get(m);
+    const accts = by.get(e ? e.anchor : m);
+    for (const r of rows) {
+      const a = accts?.get(r.k);
+      r.values[m] = e && r.k in e.bal ? e.bal[r.k] : a ? a.amount : null;
+    }
+  }
+  return { months, est: new Set(est.keys()), rows };
+}
+
 // 구글드라이브 연동 — 브라우저 전용(서버 없음). 기본 권한은 drive.file: 이 앱이 만든 파일만 보고 쓴다.
 // 편한가계부 백업·뱅샐 파일을 드라이브에서 바로 읽을 때만 drive.readonly(읽기 전용)를 추가로 요청한다.
 // 드라이브에는 PIN으로 암호화된 파일만 올라간다(구글도 내용을 읽을 수 없음).
@@ -2233,11 +2608,12 @@ const Drive = {
     const list = await this.search("mimeType='application/vnd.com.realbyteapps.moneymanager' or name contains 'mmbak' or name contains 'MMGP'", (f) => /\.mmbak$/i.test(f.name));
     return list[0] || null;
   },
-  async latestBanksalad() {
-    const list = await this.search("mimeType='application/zip' or mimeType='application/x-zip-compressed' or name contains '뱅크샐러드'",
+  /** (읽기 권한) 뱅샐 내보내기 ZIP 전체(최근 저장 순). 과거 연도 파일도 포함 */
+  async allBanksalad() {
+    return this.search("mimeType='application/zip' or mimeType='application/x-zip-compressed' or name contains '뱅크샐러드'",
       (f) => /\.zip$/i.test(f.name) && (/\d{4}-\d{2}-\d{2}.*\d{4}-\d{2}-\d{2}/.test(f.name) || f.name.includes('뱅크샐러드')));
-    return list[0] || null;
   },
+  async latestBanksalad() { return (await this.allBanksalad())[0] || null; },
   /** (읽기 권한) 증권사 거래내역 PDF: 셀프자산관리 폴더와 편한가계부 백업·뱅샐 ZIP이 있는 폴더의 PDF만 찾는다(드라이브 전체 PDF는 보지 않음) */
   async brokerPdfs() {
     const parents = new Set();
@@ -2265,7 +2641,7 @@ const Drive = {
 
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.10.0';
+const APP_VERSION = '0.11.0';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><rect x="104" y="292" width="72" height="120" rx="20" fill="#f6f5f2" opacity=".55"/><rect x="220" y="220" width="72" height="192" rx="20" fill="#f6f5f2" opacity=".8"/><rect x="336" y="140" width="72" height="272" rx="20" fill="#f6f5f2"/><circle cx="372" cy="92" r="30" fill="#f2c14e"/></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -3061,14 +3437,21 @@ const brokerAnalysis = () => {
   return S.brokerCache.a;
 };
 
+/** 같은 달에 더 늦게 내보낸 스냅샷이 이미 있으면 잔액은 그대로 둔다(과거 연도 파일은 가계부 내역만 쓰는 셈) */
+const newerSnapshot = (b) => S.store.snapshots.find((x) => x.month === b.month && (x.exportedAt || '') > (b.exportedAt || ''));
 function saveSnapshot(b) {
   const st = S.store;
-  const snap = { id: hashId(`${b.month}␟${b.exportedAt}`), month: b.month, exportedAt: b.exportedAt, source: b.name, accounts: b.parsed.accounts, holdings: b.parsed.holdings, loans: b.parsed.loans, insurance: b.parsed.insurance };
-  st.snapshots = [...st.snapshots.filter((x) => x.month !== b.month), snap].sort((x, y) => x.month.localeCompare(y.month));
-  st.bsImports.push({ at: new Date().toISOString(), file: b.name, month: b.month, exportedAt: b.exportedAt, ledger: b.ledger?.length || 0 });
+  const kept = newerSnapshot(b);
+  if (!kept) {
+    const snap = { id: hashId(`${b.month}␟${b.exportedAt}`), month: b.month, exportedAt: b.exportedAt, source: b.name, accounts: b.parsed.accounts, holdings: b.parsed.holdings, loans: b.parsed.loans, insurance: b.parsed.insurance };
+    // 같은 내보내기를 다른 기준월로 저장해 둔 것(잔액이 같은 중복)은 지운다
+    st.snapshots = [...st.snapshots.filter((x) => x.month !== b.month && !(x.exportedAt === b.exportedAt && snapMisdated(x))), snap].sort((x, y) => x.month.localeCompare(y.month));
+  }
+  st.bsImports.push({ at: new Date().toISOString(), file: b.name, month: b.month, exportedAt: b.exportedAt, ledger: b.ledger?.length || 0, range: b.range || null, balance: !kept });
   if (b.ledger?.length) { st.bsLedger = mergeLedger(st.bsLedger, b.ledger, b.range); st.bsLedgerAt = new Date().toISOString(); }
+  S.histCache = null;
 }
-async function markApplied(key, meta) { (S.profile.applied ||= {})[key] = meta; await DB.set(kP(), S.profile); }
+async function markApplied(key, meta) { (S.profile.applied ||= {})[key] = meta; if (key === 'bs' && meta?.id) (S.profile.applied.bsFiles ||= {})[meta.id] = meta.modifiedTime; await DB.set(kP(), S.profile); }
 const autoSources = () => !Sync.viewOnly() && S.profile?.driveRead && S.profile.autoSources !== false && Drive.canRead();
 
 /** 동기화 버튼: 드라이브 동기화 후, PC라면 드라이브의 새 편한가계부 백업·뱅샐 ZIP을 자동 반영 */
@@ -3098,23 +3481,34 @@ async function checkDriveSources({ quiet = false } = {}) {
       }
       pr.applied.mm = { name: mm.name, modifiedTime: mm.modifiedTime, id: mm.id }; pr.lastMm = pr.applied.mm;
     }
-    const bs = await Drive.latestBanksalad();
-    if (bs && pr.applied.bs?.modifiedTime !== bs.modifiedTime) {
-      const buf = await Drive.bytes(bs.id);
-      const meta = { name: bs.name, modifiedTime: bs.modifiedTime, id: bs.id };
-      pr.lastBs = meta;
-      const base = { name: bs.name, lastModified: Date.parse(bs.modifiedTime), origin: `구글드라이브 · ${fmtTime(bs.modifiedTime)} 저장`, driveKey: 'bs', driveMeta: meta, buffer: buf };
-      const need = await zipNeedsPassword(buf);
+    // 뱅샐 ZIP: 아직 반영하지 않은 파일을 모두 읽는다(과거 연도 파일의 가계부 내역이 있어야 과거 잔액을 복원할 수 있다). 기간이 이른 파일부터.
+    pr.applied.bsFiles ||= {};
+    if (pr.applied.bs?.id && !pr.applied.bsFiles[pr.applied.bs.id]) pr.applied.bsFiles[pr.applied.bs.id] = pr.applied.bs.modifiedTime;
+    const zips = (await Drive.allBanksalad()).filter((f) => pr.applied.bsFiles[f.id] !== f.modifiedTime)
+      .sort((a, b) => (ledgerRange(a.name)?.to || '').localeCompare(ledgerRange(b.name)?.to || '') || a.modifiedTime.localeCompare(b.modifiedTime));
+    let bsOk = 0, bsRows = 0, bsLocked = null;
+    const bsMonths = new Set();
+    for (const [i, f] of zips.entries()) {
+      Sync.set('busy', `뱅샐 파일 읽는 중… ${i + 1}/${zips.length}`);
+      const buf = await Drive.bytes(f.id);
+      const meta = { name: f.name, modifiedTime: f.modifiedTime, id: f.id };
+      const base = { name: f.name, lastModified: Date.parse(f.modifiedTime), origin: `구글드라이브 · ${fmtTime(f.modifiedTime)} 저장`, driveKey: 'bs', driveMeta: meta, buffer: buf };
       try {
+        const need = await zipNeedsPassword(buf);
         if (need && !st.settings.bsPassword) throw Object.assign(new Error(), { code: 'password' });
         await loadBanksalad(base, need ? st.settings.bsPassword : null);
-        if (S.pendingBs.ok) { saveSnapshot(S.pendingBs); done.push(`뱅샐 ${monthLabel(S.pendingBs.month)} 스냅샷`); pr.applied.bs = meta; S.pendingBs = null; }
+        const b = S.pendingBs;
+        S.pendingBs = null;
+        if (b.ok) { saveSnapshot(b); bsOk++; bsRows += b.ledger?.length || 0; bsMonths.add(b.month); }
+        pr.applied.bsFiles[f.id] = f.modifiedTime;
+        if (b.ok) { pr.applied.bs = meta; pr.lastBs = meta; }
       } catch (e) {
-        if (e.code !== 'password') throw e;
-        S.pendingBs = { ...base, needPassword: true };
-        done.push('뱅샐 파일은 비밀번호 입력 필요(설정 화면)');
+        if (e.code === 'password') bsLocked = { ...base, needPassword: true };
+        else pr.applied.bsFiles[f.id] = f.modifiedTime;   // 뱅샐 파일이 아닌 ZIP 등 읽을 수 없는 파일은 다시 시도하지 않는다
       }
     }
+    if (bsOk) done.push(`뱅샐 ${bsOk > 1 ? `${bsOk}개 파일 · ` : ''}${[...bsMonths].sort().map(monthLabel).join('·')} 스냅샷${bsRows ? ` · 내역 ${nf.format(bsRows)}건` : ''}`);
+    if (bsLocked) { S.pendingBs = bsLocked; done.push('뱅샐 파일은 비밀번호 입력 필요(설정 화면)'); }
     const pdfs = (await Drive.brokerPdfs()).filter((f) => (pr.applied.pdf ||= {})[f.id] !== f.modifiedTime);
     if (pdfs.length) {
       const items = [];
@@ -3127,7 +3521,7 @@ async function checkDriveSources({ quiet = false } = {}) {
       }
     }
     await DB.set(kP(), pr);
-    if (done.length) { await persist(); S.ui.month = null; toast(`드라이브에서 반영: ${done.join(' · ')}`, 'ok'); renderApp(); }
+    if (done.length) { Sync.set(Sync.connected() ? 'ok' : 'off'); await persist(); S.ui.month = null; toast(`드라이브에서 반영: ${done.join(' · ')}`, 'ok'); renderApp(); }
     else { Sync.set(Sync.connected() ? 'ok' : 'off'); if (!quiet) toast('드라이브에 새 가계부·뱅샐·증권사 파일이 없습니다.'); }
   } catch (e) { Sync.set(Sync.connected() ? 'error' : 'off', e.message); toast(e.message || '드라이브 파일 확인 실패', 'error'); }
 }
@@ -3141,14 +3535,18 @@ function ingestCard() {
     <label class="check inline"><input type="checkbox" name="keep"> 이 비밀번호 기억 (PIN으로 암호화해 보관)</label><button class="primary">열기</button><button type="button" class="ghost" id="bs-cancel">취소</button></form></div>`;
   else if (b) {
     const prevSnap = st.snapshots.find((x) => x.month === b.month);
+    const keptSnap = b.ok ? newerSnapshot(b) : null;
+    const natural = b.ok ? snapshotMonth(b.exportedAt) : null;
+    const offMonth = b.ok && Math.abs(monthsDiff(b.month, natural)) > 1;
     const preview = b.ok ? snapshotSummary({ ...b.parsed, month: b.month, exportedAt: b.exportedAt }, st.bsConfig) : null;
     bsHtml = `<div class="preview"><h3>뱅크샐러드 미리보기 · ${esc(b.name)}</h3>
     ${b.ok ? `<ul class="plan">
-      <li>내보낸 시각 <b>${esc(fmtDateTime(b.exportedAt))}</b> → <label class="inline-label">기준월 <input type="month" id="bs-month" value="${b.month}"></label> ${prevSnap ? '<span class="warn">이 달 스냅샷을 새 파일로 바꿉니다</span>' : '<span class="muted">새 달</span>'}</li>
+      <li>내보낸 시각 <b>${esc(fmtDateTime(b.exportedAt))}</b> → <label class="inline-label">기준월 <input type="month" id="bs-month" value="${b.month}"></label> ${keptSnap ? `<span class="muted">이 달에는 더 늦게 내보낸 스냅샷(${esc(fmtDateTime(keptSnap.exportedAt))})이 있어 잔액은 그대로 두고 가계부 내역만 합칩니다</span>` : prevSnap ? '<span class="warn">이 달 스냅샷을 새 파일로 바꿉니다</span>' : '<span class="muted">새 달</span>'}</li>
+      ${offMonth ? `<li class="warn">기준월이 내보낸 달(${monthLabel(natural)})과 다릅니다. 뱅샐 잔액은 고른 기간과 상관없이 <b>내보낸 날의 값</b>이라 과거 달로 저장해도 그때 잔액이 되지 않습니다. 이렇게 저장하면 화면에서는 내보낸 달로 바로잡아 표시하고, 과거 흐름은 가계부 내역으로 복원합니다.</li>` : ''}
       <li>계좌·자산 ${b.parsed.accounts.filter((a) => a.side === 'asset').length}개 · 부채 ${b.parsed.accounts.filter((a) => a.side === 'debt').length}개 · 보유 종목 ${b.parsed.holdings.length}개 · 대출 ${b.parsed.loans.length}건 · 보험 ${b.parsed.insurance.length}건</li>
       ${b.parsed.accounts.filter((a) => a.dup).map((a) => `<li class="muted">${esc(a.name)} ${won(a.amount)}: ${esc(a.dup)}</li>`).join('')}
       <li>순자산 미리보기 <b>${won(preview.net)}</b> (총자산 ${man(preview.assets)} − 부채 ${man(preview.debt)}, 지분·제외 보정 반영)</li>
-      <li>가계부 내역 ${nf.format(b.ledger?.length || 0)}건${b.range ? ` (${b.range.from} ~ ${b.range.to})` : ''} → <b>분류</b> 탭의 분류 점검에 사용 (수입·지출 통계는 편한가계부 기준 유지)</li>
+      <li>가계부 내역 ${nf.format(b.ledger?.length || 0)}건${b.range ? ` (${b.range.from} ~ ${b.range.to})` : ''} → 분류 점검과 <b>과거 월말 잔액 복원</b>에 사용 (수입·지출 통계는 편한가계부 기준 유지)</li>
       <li class="muted">고객정보(이름·신용점수) 영역은 읽지 않습니다.</li>
     </ul><div class="row"><button class="primary" id="bs-ok">저장</button><button class="ghost" id="bs-cancel">취소</button></div>` : `<p class="neg">${esc(b.error)}</p><button class="ghost" id="bs-cancel">닫기</button>`}</div>`;
   }
@@ -3176,7 +3574,7 @@ function ingestCard() {
       </div>
       <div class="src">
         <h3>② 뱅크샐러드 <span class="muted small">잔액·증권·대출</span></h3>
-        <p class="muted small">뱅크샐러드 <b>설정 → 데이터 내보내기 → 파일로 받기</b>로 받은 ZIP을 구글드라이브에 저장해 두면 버튼으로, 아니면 아래에 끌어다 놓으세요. 기간은 아무거나 괜찮고 <b>내보낸 날</b> 기준 잔액이 저장됩니다.</p>
+        <p class="muted small">뱅크샐러드 <b>설정 → 데이터 내보내기 → 파일로 받기</b>로 받은 ZIP을 구글드라이브에 저장해 두면 버튼으로, 아니면 아래에 끌어다 놓으세요. 잔액은 기간과 상관없이 <b>내보낸 날</b> 값이 저장됩니다. <b>과거 연도 파일</b>도 같은 폴더에 두면 가계부 내역으로 과거 월말 잔액을 복원합니다('드라이브 새 파일 확인·반영'이 모두 읽습니다).</p>
         <div class="row"><button id="bs-drive">드라이브에서 최신 파일 가져오기</button></div>${last(pr.lastBs)}
       </div>
       <div class="src">
@@ -3312,11 +3710,12 @@ function bindIngest() {
   if ($('#bs-month')) $('#bs-month').onchange = (e) => { if (e.target.value) { S.pendingBs.month = e.target.value; renderApp(); } };
   if ($('#bs-ok')) $('#bs-ok').onclick = async () => {
     const b = S.pendingBs;
+    const keptOld = !!newerSnapshot(b);
     saveSnapshot(b);
     if (b.driveMeta) await markApplied('bs', b.driveMeta);
     await persist();
     S.pendingBs = null; S.ui.snapMonth = b.month;
-    toast(`${monthLabel(b.month)} 자산 스냅샷을 저장했습니다.`, 'ok');
+    toast(keptOld ? `가계부 내역 ${nf.format(b.ledger?.length || 0)}건을 합쳤습니다. 잔액은 더 늦게 내보낸 스냅샷을 그대로 씁니다.` : `${monthLabel(b.month)} 자산 스냅샷을 저장했습니다.`, 'ok');
     if (!S.pendingImport) S.view = 'asset';
     renderApp();
   };
@@ -3400,7 +3799,8 @@ function viewData(main) {
         <li>미분류 지출 ${dc.unclassified.length ? `<b class="warn">${dc.unclassified.length}건 (${won(dc.unclassified.reduce((s, t) => s + t.amount, 0))})</b>` : '없음'}</li>
         <li>소득 아님 표시 ${Object.values(st.flags).filter((f) => f.nonIncome).length}건</li>
         <li>가계부 계좌 ${dc.accounts.length}개</li>
-        <li>뱅크샐러드 스냅샷 ${st.snapshots.length ? `<b>${st.snapshots.length}개월</b> (${st.snapshots.map((x) => x.month).join(', ')})` : '없음'}</li>
+        <li>뱅크샐러드 스냅샷 ${st.snapshots.length ? (() => { const e = effectiveSnapshots(st.snapshots); return `<b>${e.list.length}개월</b> (${e.list.map((x) => `${x.month} · 추출 ${esc(fmtDateTime(x.exportedAt).slice(0, 10))}`).join(', ')})${e.fixed.length ? ` <span class="warn">· 기준월이 내보낸 날과 달라 바로잡은 것 ${e.fixed.length}개</span>` : ''}`; })() : '없음'}</li>
+        <li>뱅샐 가계부 내역 ${st.bsLedger.length ? (() => { const R = assetHistory().restore; return `<b>${nf.format(st.bsLedger.length)}건</b> · ${esc(st.bsLedger[0].d.slice(0, 10))} ~ ${esc(st.bsLedger.at(-1).d.slice(0, 10))} · 과거 잔액 복원 ${R.ok ? `${R.from} ~ ${R.to}` : `<span class="warn">안 됨 (${esc(R.stop)})</span>`}`; })() : '없음'}</li>
       </ul>
       ${dc.unclassified.length ? `<details><summary>미분류 지출 보기</summary><table class="tbl"><tbody>${dc.unclassified.map((t) => `<tr><td class="nowrap">${t.date.slice(0, 10)}</td><td>${esc(t.description)}</td><td class="r">${won(t.amount)}</td></tr>`).join('')}</tbody></table></details>` : ''}
       <h2 class="mt">불러오기 기록</h2>
@@ -3584,7 +3984,8 @@ function snapSummaries() {
     .filter((p) => !['거주 종료'].includes(p.role))
     .map((p) => ({ side: 'debt', name: `${p.name} 받은 보증금`, amount: p.tenantDeposit, share: 100, from: null, estate: true }));
   const cfg = { ...st.bsConfig, manual: [...(st.bsConfig.manual || []), ...deposits] };
-  return [...st.snapshots].sort((a, b) => a.month.localeCompare(b.month)).map((s) => ({ snap: s, sum: snapshotSummary(s, cfg) }));
+  // 뱅샐 잔액은 내보낸 날의 값이므로, 기준월이 내보낸 달과 어긋난 스냅샷은 내보낸 달로 바로잡아 쓴다(같은 달은 가장 늦게 내보낸 것)
+  return effectiveSnapshots(st.snapshots).list.map((s) => ({ snap: s, sum: snapshotSummary(s, cfg) }));
 }
 /** 최근 완결된 달(진행 중인 이번 달 제외) 기준 평균 */
 function flowStats(n = 6) {
@@ -3626,10 +4027,14 @@ function viewAsset(main, months, opts = {}) {
   const list = snapSummaries().map((x) => ({ ...x, sum: applyScope(x.sum) }));
   if (!list.length) return home ? viewHomeNoSnap(main, months) : noSnapshot(main, '자산');
   const shownGroups = BS_GROUPS.filter((g) => assetScope().groups.includes(g));
-  const { r, w } = netWorthPeriod(list, 'home');
+  const { r, w, H } = netWorthPeriod(list, 'home');
+  const hist = hasEstimate(H);
   const cur = w.end || list.at(-1);
   const { snap, sum } = cur;
   const prev = w.base && w.base !== cur ? w.base.sum : null;
+  // 실제 스냅샷이 한 시점뿐이면, 추정 포함(원가 기준) 흐름에서 기간 시작 대비 증감을 보여 준다
+  const hp = hist && !prev && !r.empty ? H.points.filter((p) => p.month >= r.from && p.month <= r.to) : [];
+  const hDelta = hp.length > 1 ? { from: hp[0].month, d: applyScope(hp.at(-1).cost).net - applyScope(hp[0].cost).net } : null;
   const fs = flowStats();
   const cover = fs.expense ? sum.liquid / fs.expense : null;
   const debtRatio = sum.assets ? (sum.debt / sum.assets) * 100 : 0;
@@ -3637,8 +4042,8 @@ function viewAsset(main, months, opts = {}) {
   const finTotal = finGroups.reduce((s, g) => s + sum.groups[g], 0);
   const loans = snap.loans || [];
   const mi = monthlyInterest(loans);
-  const trend = netWorthTrendHtml(r, w, shownGroups);
-  const change = netWorthChangeHtml(r, w, shownGroups);
+  const trend = hist ? historyTrendHtml(r, H, shownGroups) : netWorthTrendHtml(r, w, shownGroups);
+  const change = hist ? historyChangeHtml(r, H, shownGroups) : netWorthChangeHtml(r, w, shownGroups);
   const loanRows = loans.map((l) => {
     const d = l.maturity ? dday(l.maturity) : null;
     return `<tr><td>${esc(l.name)}<div class="muted small">${esc(l.lender)} · ${esc(l.kind)}</div></td><td class="r nowrap">${won(l.balance)}</td><td class="r nowrap">${l.rate == null ? '-' : `${l.rate}%`}</td><td class="r nowrap">${won((l.balance * (l.rate || 0)) / 1200)}</td><td class="nowrap">${l.maturity || '-'}${d != null ? ` <span class="pill ${d <= 180 ? 'neg' : ''}">${d >= 0 ? `D-${d}` : '만기 지남'}</span>` : ''}</td><td class="r nowrap">${l.principal ? pct((1 - l.balance / l.principal) * 100) : '-'}</td></tr>`;
@@ -3648,9 +4053,10 @@ function viewAsset(main, months, opts = {}) {
   <header class="page-head"><h1>${home ? '우리 자산 현황' : '자산'}</h1><div class="row">${home ? '' : modeTabs()}</div></header>
   ${scopeBar()}
   ${periodBar(r, { what: '자산 추이·변화 분석' })}
-  <p class="muted small">기준 시점 <b>${monthLabel(sum.month)}</b> 스냅샷(뱅샐 추출 ${esc(fmtDateTime(snap.exportedAt))}) · 지분·제외 보정 반영${snap.source ? ` · ${esc(snap.source)}` : ''}${r.to && sum.month < r.to ? ` · 기간 끝(${ymFull(r.to)})과 가장 가까운 앞선 스냅샷` : ''}</p>
+  ${historyNoteHtml(H)}
+  <p class="muted small">아래 요약 숫자의 기준 시점 <b>${monthLabel(sum.month)}</b> 스냅샷(뱅샐 추출 ${esc(fmtDateTime(snap.exportedAt))}) · 지분·제외 보정 반영${snap.source ? ` · ${esc(snap.source)}` : ''}${!w.end ? ` · <span class="warn">선택 기간 안에 실제 스냅샷이 없어 가장 최근 스냅샷으로 표시(추이는 추정값)</span>` : r.to && sum.month < r.to ? ` · 기간 끝(${ymFull(r.to)})과 가장 가까운 앞선 스냅샷` : ''}</p>
   <section class="kpis">
-    <div class="kpi hero"><div class="k-label">${sum.scoped ? `순자산 · ${esc(scopeLabel())}` : '순자산'}</div><div class="k-val">${man(sum.net)}원</div>${prev ? `<span class="delta ${sum.net >= prev.net ? 'good' : 'bad'}">${ym(prev.month)} 대비 ${sMan(sum.net - prev.net)} (${sPct(prev.net ? ((sum.net - prev.net) / Math.abs(prev.net)) * 100 : null)})</span>` : '<span class="delta">기간 안 비교 시점 없음</span>'}${sum.scoped ? `<span class="delta">전체 순자산 ${man(sum.fullNet)}</span>` : ''}</div>
+    <div class="kpi hero"><div class="k-label">${sum.scoped ? `순자산 · ${esc(scopeLabel())}` : '순자산'}</div><div class="k-val">${man(sum.net)}원</div>${prev ? `<span class="delta ${sum.net >= prev.net ? 'good' : 'bad'}">${ym(prev.month)} 대비 ${sMan(sum.net - prev.net)} (${sPct(prev.net ? ((sum.net - prev.net) / Math.abs(prev.net)) * 100 : null)})</span>` : hDelta ? `<span class="delta ${hDelta.d >= 0 ? 'good' : 'bad'}">${ym(hDelta.from)} 대비 ${sMan(hDelta.d)} · 원가 기준(추정 포함)</span>` : '<span class="delta">기간 안 비교 시점 없음</span>'}${sum.scoped ? `<span class="delta">전체 순자산 ${man(sum.fullNet)}</span>` : ''}</div>
     <div class="kpi"><div class="k-label">${sum.scoped ? '범위 자산' : '총자산'}</div><div class="k-val">${man(sum.assets)}원</div><span class="delta">금융자산 ${man(finTotal)} · 실물 ${man(sum.groups.부동산 + sum.groups['차량·동산'])}</span></div>
     <div class="kpi"><div class="k-label">총부채</div><div class="k-val neg">${man(sum.debt)}원</div><span class="delta">자산 대비 ${pct(debtRatio)} · 월 이자 약 ${man(mi)}</span></div>
     <div class="kpi"><div class="k-label">유동자산 (현금성+저축)</div><div class="k-val ${cover != null && cover < 3 ? 'warn' : ''}">${man(sum.liquid)}원</div><span class="delta">${cover != null ? `월평균 지출의 ${cover.toFixed(1)}개월분` : '가계부를 넣으면 비상금 개월 수 계산'}</span></div>
@@ -3670,6 +4076,7 @@ function viewAsset(main, months, opts = {}) {
   ${accountsCard(sum)}`}`;
   bindModeTabs();
   bindNwMode();
+  bindHistory();
   bindScopeBar();
   bindAccountsCard();
   if (home) bindHome();
@@ -4271,7 +4678,7 @@ function homeCards(snap, sum) {
 function homeBottom() {
   const st = S.store;
   const flow = monthlyCashflow(st.transactions, st.flags);
-  const hr = periodRange('home', snapSummaries().map((x) => x.sum.month), { def: 'all' });
+  const hr = periodRange('home', assetMonths(), { def: 'all' });
   const inR = hr.from ? flow.filter((x) => x.month >= hr.from && x.month <= hr.to) : [];
   const f12 = inR.length ? inR : flow.slice(-12);
   const issues = findIssues();
@@ -4322,6 +4729,7 @@ function cashAccounts(el) {
     <section class="card"><h2>계좌별 잔액</h2>${hbars(nonzero.slice(0, 15).map((i) => ({ name: i.name, amount: i.value })), { total })}</section>
     <section class="card flush"><div class="pad"><h2>구분별</h2></div><div class="scroll"><table class="tbl num"><tbody>${groups.map((g) => `<tr class="sel"><td><b>${esc(g)}</b></td><td><b>${won(by(g).reduce((s, i) => s + i.value, 0))}</b></td></tr>${by(g).map((i) => `<tr><td>${esc(i.name)}</td><td>${won(i.value)}</td></tr>`).join('')}`).join('')}</tbody></table></div></section>
   </div>
+  ${restoreCardHtml()}
   ${linkRow('finance', '금리 높은 예적금 찾기')}`;
 }
 
@@ -4729,7 +5137,7 @@ function viewBroker(el) {
     return;
   }
   const A = brokerAnalysis();
-  const r = periodRange('invest', Object.keys(A.months), { def: '1y' });
+  const r = periodRange('invest', Object.keys(A.months), { def: 'all' });
   const ySel = r.p === 'all' ? 'all' : 'p';
   const accts = Object.keys(A.accts).sort();
   const aSel = accts.includes(S.ui.brAcct) ? S.ui.brAcct : 'all';
@@ -4837,8 +5245,11 @@ const curMonth = () => today().slice(0, 7);
 const ym = (m) => (m ? `${m.slice(2, 4)}.${m.slice(5, 7)}` : '-');
 const ymFull = (m) => (m ? `${m.slice(0, 4)}.${m.slice(5, 7)}` : '-');
 
-function periodState(key, def = '1y') {
+// 기본 기간은 '전체'(가계부·내역이 시작된 달 ~ 지난달). v0.11에서 기본값이 바뀌면서 예전 버전이 남긴 기간 선택은 한 번 비운다.
+const PERIOD_VER = 2;
+function periodState(key, def = 'all') {
   const P = ((S.profile ||= {}).periods ||= {});
+  if (P.ver !== PERIOD_VER) { for (const k of Object.keys(P)) delete P[k]; P.ver = PERIOD_VER; }
   if (P.link) return (P._all ||= { p: def });
   return (P[key] ||= { p: def });
 }
@@ -4853,7 +5264,7 @@ const autoUnit = (span) => (span <= 24 ? 'm' : span <= 72 ? 'q' : 'y');
  * complete: 진행 중인 이번 달을 기본 제외(현금흐름처럼 한 달이 끝나야 비교가 맞는 지표)
  * 반환 { key, p, from, to, span, months[](데이터 있는 달), set, unit, dataFrom, dataTo, clipped, curExcluded, curIncluded }
  */
-function periodRange(key, avail, { def = '1y', complete = false } = {}) {
+function periodRange(key, avail, { def = 'all', complete = false } = {}) {
   const st = periodState(key, def);
   const a = [...new Set(avail)].filter(Boolean).sort();
   const base = { key, p: st.p, unitSel: st.unit || 'auto', complete };
@@ -4879,6 +5290,15 @@ function prevRange(r, avail) {
   const to = addMonths(r.from, -1), from = addMonths(r.from, -r.span);
   const months = avail.filter((m) => m >= from && m <= to);
   return months.length ? { from, to, months, set: new Set(months), span: r.span } : null;
+}
+/** 변화 비교 기준: 직전 같은 길이 기간이 있으면 그것, 없으면(전체 기간처럼 앞선 자료가 없을 때) 선택 기간의 앞 절반과 뒤 절반 */
+function changeBasis(r, p) {
+  if (p) return { cur: r, prev: p, half: false };
+  const n = r.months?.length || 0;
+  if (n < 4) return null;
+  const k = Math.floor(n / 2);
+  const mk = (ms) => ({ months: ms, set: new Set(ms), from: ms[0], to: ms.at(-1), span: ms.length });
+  return { cur: mk(r.months.slice(n - k)), prev: mk(r.months.slice(0, n - k)), half: true };
 }
 /** 집계 단위별 묶음 */
 function bucketsOf(months, unit) {
@@ -4949,7 +5369,7 @@ document.addEventListener('change', async (e) => {
   else if (e.target.matches('[data-pt]')) await setPeriod(key, { to: e.target.value });
   else if (e.target.matches('[data-plink]')) {
     const P = (S.profile.periods ||= {});
-    if (e.target.checked) { P._all = { ...(P[key] || { p: '1y' }) }; P.link = true; } else { P[key] = { ...(P._all || { p: '1y' }) }; P.link = false; }
+    if (e.target.checked) { P._all = { ...(P[key] || { p: 'all' }) }; P.link = true; } else { P[key] = { ...(P._all || { p: 'all' }) }; P.link = false; }
     await DB.set(kP(), S.profile);
   } else return;
   renderApp();
@@ -5010,7 +5430,7 @@ function comboChart({ labels, lines = [], bars = [], height = 240, money = true,
       : pts.reduce((acc, p, i) => (p ? acc + `${acc && pts[i - 1] ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}` : acc), '');
     if (s.area && pts.filter(Boolean).length > 1 && (s.span || pts.every((p) => p) )) { const fp = pts.filter(Boolean); g += `<path class="s${j}" d="${d}L${fp.at(-1)[0]},${sl.y(Math.max(sl.lo, 0))}L${fp[0][0]},${sl.y(Math.max(sl.lo, 0))}Z" fill="${s.color}" opacity=".10"/>`; }
     g += `<path class="s${j}" d="${d}" fill="none" stroke="${s.color}" stroke-width="2.2" ${s.dash ? 'stroke-dasharray="5 4"' : ''}/>`;
-    pts.forEach((p, i) => { if (p && (labels.length <= 40 || i === pts.length - 1)) g += `<circle class="s${j}" cx="${p[0]}" cy="${p[1]}" r="${labels.length > 24 ? 2.2 : 3.2}" fill="${s.color}"><title>${esc(labels[i])} ${esc(s.name)} ${f(s.values[i])}${money ? '원' : ''}</title></circle>`; });
+    pts.forEach((p, i) => { if (p && (s.big || labels.length <= 40 || i === pts.length - 1)) g += `<circle class="s${j}" cx="${p[0]}" cy="${p[1]}" r="${s.big ? 5.5 : labels.length > 24 ? 2.2 : 3.2}" fill="${s.color}"${s.big ? ' stroke="var(--panel)" stroke-width="1.5"' : ''}><title>${esc(labels[i])} ${esc(s.name)} ${f(s.values[i])}${money ? '원' : ''}</title></circle>`; });
   });
   const every = Math.ceil(n / (narrow ? 6 : 12));
   labels.forEach((lab, i) => { if (i % every === 0 || i === n - 1) g += `<text x="${cx(i)}" y="${H - 10}" class="tick" text-anchor="middle">${esc(lab)}</text>`; });
@@ -5134,9 +5554,10 @@ const NW_MODES = [['amt', '금액'], ['dAmt', '시작 대비 증감액'], ['dPct
 const finOf = (s) => BS_GROUPS.filter((g) => !['부동산', '차량·동산'].includes(g) && assetScope().groups.includes(g)).reduce((a, g) => a + s.groups[g], 0);
 /** 스냅샷 목록 + 기간 → 추이 카드 HTML과 변화 분석 카드 HTML */
 function netWorthPeriod(list, key = 'home') {
-  const r = periodRange(key, list.map((x) => x.sum.month), { def: 'all' });
+  const H = assetHistory();
+  const r = periodRange(key, assetMonths(), { def: 'all' });
   const w = pointWindow(list, r, (x) => x.sum.month);
-  return { r, w };
+  return { r, w, H };
 }
 function netWorthTrendHtml(r, w, shownGroups) {
   const mode = NW_MODES.some(([k]) => k === S.ui.nwMode) ? S.ui.nwMode : 'amt';
@@ -5207,12 +5628,12 @@ function catChanges(txs, r, p) {
     return { name, now: a, before: b, d: a - b };
   }).filter((x) => Math.abs(x.d) >= 1e4).sort((x, y) => Math.abs(y.d) - Math.abs(x.d));
 }
-function changesHtml(ch, r, p) {
-  if (!p) return '<p class="muted">직전 같은 길이 기간의 가계부가 없어 증감을 비교할 수 없습니다.</p>';
+function changesHtml(ch, r, p, half = false) {
+  if (!p) return '<p class="muted">비교할 만큼 가계부가 쌓이지 않았습니다(4개월 이상 필요).</p>';
   const up = ch.filter((x) => x.d > 0).slice(0, 5), down = ch.filter((x) => x.d < 0).slice(0, 5);
   const max = Math.max(1, ...[...up, ...down].map((x) => Math.abs(x.d)));
   const bar = (x) => `<div class="sbar"><span class="sb-name">${esc(x.name)}</span><span class="sb-track"><span class="sb-mid"></span><span class="sb-fill ${x.d > 0 ? 'neg' : 'pos'}" style="${x.d < 0 ? 'right:50%' : 'left:50%'};width:${(Math.abs(x.d) / max) * 50}%"></span></span><span class="sb-val ${x.d > 0 ? 'neg' : 'pos'}">${sMan(x.d)}</span></div>`;
-  return `<p class="muted small">월평균 비교 · 이번 기간 ${ym(r.from)}~${ym(r.to)} vs 직전 ${ym(p.from)}~${ym(p.to)} (기간 길이가 달라도 월평균으로 비교)</p>
+  return `<p class="muted small">월평균 비교 · ${half ? `기간 뒤쪽 절반 ${ym(r.from)}~${ym(r.to)} vs 앞쪽 절반 ${ym(p.from)}~${ym(p.to)} (앞선 자료가 없어 선택 기간을 반으로 나눠 비교)` : `이번 기간 ${ym(r.from)}~${ym(r.to)} vs 직전 ${ym(p.from)}~${ym(p.to)} (기간 길이가 달라도 월평균으로 비교)`}</p>
     <div class="grid2 inner"><div><h3>늘어난 지출</h3>${up.length ? `<div class="sbars">${up.map(bar).join('')}</div>` : '<p class="muted small">없음</p>'}</div>
     <div><h3>줄어든 지출</h3>${down.length ? `<div class="sbars">${down.map(bar).join('')}</div>` : '<p class="muted small">없음</p>'}</div></div>`;
 }
@@ -5225,7 +5646,9 @@ function viewCashFlow(el, months) {
   const T = agg(rows), Pv = p ? agg(prows) : null;
   const sv = savingsByMonth(txs, st.settings.savingsKeywords);
   const saved = r.months.reduce((s, m) => s + (sv[m] || 0), 0);
-  const ch = catChanges(txs, r, p);
+  const cb = changeBasis(r, p);
+  const ch = cb ? catChanges(txs, cb.cur, cb.prev) : [];
+  const hv = cb?.half ? { cur: agg(flowAll.filter((x) => cb.cur.set.has(x.month))), prev: agg(flowAll.filter((x) => cb.prev.set.has(x.month))) } : null;
   const B = bucketsOf(r.months, r.unit);
   const bsum = (b, k) => rows.filter((x) => b.months.includes(x.month)).reduce((s, x) => s + x[k], 0);
   const inc = incomeByCategory(txs, r.set, st.flags);
@@ -5243,8 +5666,9 @@ function viewCashFlow(el, months) {
   </section>
   <p class="note small">저축 중 저축·투자 계좌 납입 <b>${man(saved)}원</b>(저축에 이미 포함)${T.nonIncome ? ` · '소득 아님' 입금 ${man(T.nonIncome)}원은 수입에서 뺌` : ''}</p>
   <section class="card"><h2>흐름과 변화 원인</h2>
-    ${p ? `<p>${T.ae >= Pv.ae ? '지출 월평균이' : '지출 월평균이'} 직전 같은 기간보다 <b class="${T.ae > Pv.ae ? 'neg' : 'pos'}">${sMan(T.ae - Pv.ae)}원</b> ${T.ae > Pv.ae ? '늘었습니다' : '줄었습니다'}.${big ? ` 가장 크게 달라진 분류는 <b>${esc(big.name)}</b>(월 ${sMan(big.d)})입니다.` : ''} 저축률은 ${pct(Pv.rate)} → ${pct(T.rate)}.</p>` : ''}
-    ${changesHtml(ch, r, p)}
+    ${p ? `<p>지출 월평균이 직전 같은 기간보다 <b class="${T.ae > Pv.ae ? 'neg' : 'pos'}">${sMan(T.ae - Pv.ae)}원</b> ${T.ae > Pv.ae ? '늘었습니다' : '줄었습니다'}.${big ? ` 가장 크게 달라진 분류는 <b>${esc(big.name)}</b>(월 ${sMan(big.d)})입니다.` : ''} 저축률은 ${pct(Pv.rate)} → ${pct(T.rate)}.</p>`
+      : hv ? `<p>기간 뒤쪽 절반의 지출 월평균이 앞쪽 절반보다 <b class="${hv.cur.ae > hv.prev.ae ? 'neg' : 'pos'}">${sMan(hv.cur.ae - hv.prev.ae)}원</b> ${hv.cur.ae > hv.prev.ae ? '늘었습니다' : '줄었습니다'}.${big ? ` 가장 크게 달라진 분류는 <b>${esc(big.name)}</b>(월 ${sMan(big.d)})입니다.` : ''} 저축률은 ${pct(hv.prev.rate)} → ${pct(hv.cur.rate)}.</p>` : ''}
+    ${cb ? changesHtml(ch, cb.cur, cb.prev, cb.half) : changesHtml([], r, null)}
   </section>
   <section class="card"><h2>${r.unit === 'm' ? '월별' : r.unit === 'q' ? '분기별' : '연도별'} 수입·지출·저축</h2>
     ${B.length ? comboChart({ labels: B.map((b) => b.label), bars: [{ name: '수입', values: B.map((b) => bsum(b, 'income')), color: 'var(--c-income)' }, { name: '지출', values: B.map((b) => bsum(b, 'expense')), color: 'var(--c-expense)' }], lines: [{ name: '저축', values: B.map((b) => bsum(b, 'saving')), color: 'var(--brand)' }], barAxis: 'left' }) : '<p class="muted">기간 안에 가계부가 없습니다.</p>'}
@@ -5281,7 +5705,8 @@ function viewSpendP(el, months) {
   const varV = B.map((b) => allCats.filter((c) => !fx.includes(c)).reduce((s, c) => s + v(b, c), 0));
   const fixT = fixedV.reduce((s, x) => s + x, 0), varT = varV.reduce((s, x) => s + x, 0);
   const prevTotal = p ? spendingByCategory(txs, p.set).reduce((s, c) => s + c.amount, 0) / (p.months.length || 1) : null;
-  const ch = catChanges(txs, r, p);
+  const cb = changeBasis(r, p);
+  const ch = cb ? catChanges(txs, cb.cur, cb.prev) : [];
   const trend = cat ? B.map((b) => v(b, cat)) : [];
   const subs = cat ? spendingBySub(txs, r.set, cat) : [];
   const merchants = cat ? topMerchants(txs, r.set, cat, 12) : [];
@@ -5321,7 +5746,7 @@ function viewSpendP(el, months) {
     <section class="card"><h2>이번 달 소비 속도 <span class="muted small">현재 기준 · ${monthLabel(curM)}</span></h2>
       ${lineChart({ labels: Array.from({ length: 31 }, (_, i) => `${i + 1}일`), series: [{ name: monthLabel(curM), values: curCum.map((x, i) => (i < lastDay ? x : null)), color: 'var(--c-expense)', area: true }, ...(avgCum ? [{ name: `직전 ${prevMs.length}개월 평균`, values: avgCum, color: 'var(--c-trf)', dash: true }] : [])], height: 220, compact: true })}
       ${avgCum ? `<p class="note ${paceDiff > 0 ? 'warn' : ''}">${lastDay}일까지 ${won(curCum[lastDay - 1])} · 평소 같은 날보다 <b>${sMan(paceDiff)}원</b>. 평소 한 달 전체는 약 ${man(avgCum[30])}원.</p>` : ''}</section>
-    <section class="card"><h2>늘어난·줄어든 소비 <span class="muted small">월평균, 직전 같은 기간 대비</span></h2>${changesHtml(ch, r, p)}</section>
+    <section class="card"><h2>늘어난·줄어든 소비 <span class="muted small">월평균, ${cb?.half ? '기간 앞 절반 대비 뒤 절반' : '직전 같은 기간 대비'}</span></h2>${cb ? changesHtml(ch, cb.cur, cb.prev, cb.half) : changesHtml([], r, null)}</section>
   </div>
   <section class="card"><h2>${r.unit === 'm' ? '월별' : r.unit === 'q' ? '분기별' : '연도별'} 지출 · 고정비/변동비</h2>
     ${B.length ? comboChart({ labels: B.map((b) => b.label), bars: [{ name: '고정비', values: fixedV, color: '#8a6fb0' }, { name: '변동비', values: varV, color: '#c8553d' }], lines: [{ name: '지출 합계', values: B.map((b, i) => fixedV[i] + varV[i]), color: 'var(--ink2)', dash: true }], barAxis: 'left' }) : ''}
@@ -5621,6 +6046,177 @@ function financeTrendHtml() {
   return `${periodBar(r)}<section class="card"><h2>대출 잔액·월 이자 추이 <span class="muted small">뱅샐 스냅샷</span></h2>
     ${P.length > 1 ? comboChart({ labels: P.map((p) => p.label), lines: [{ name: '대출 잔액', values: P.map((p) => loanBal(p.item)), color: 'var(--c-expense)' }, { name: '현금성+예적금', values: P.map((p) => p.item.sum.groups.현금성 + p.item.sum.groups.저축), color: 'var(--c-income)' }], bars: [{ name: '월 이자(추정)', values: P.map((p) => monthlyInterest(p.item.snap.loans || [])), color: '#d98a72' }] }) : '<p class="muted">기간 안 스냅샷이 하나라 추이를 그릴 수 없습니다.</p>'}
     <p class="small">${ym(w.base.sum.month)} → ${ym(w.end.sum.month)}: 대출 ${sMan(loanBal(w.end) - loanBal(w.base))} · 현금성+예적금 ${sMan(w.end.sum.groups.현금성 + w.end.sum.groups.저축 - w.base.sum.groups.현금성 - w.base.sum.groups.저축)}</p></section>`;
+}
+
+// 과거 자산 흐름(추정 포함): 뱅샐 내역으로 복원한 월말 잔액 + 원가 기준 자산 구성을 홈·자산 추이와 계좌 잔액 화면에 보여 준다.
+
+/** 실제 스냅샷 + 복원한 달을 합친 월별 흐름(계산이 무거워 내용이 바뀔 때만 다시 계산) */
+function assetHistory() {
+  const st = S.store;
+  const eff = effectiveSnapshots(st.snapshots);
+  const key = hashId([st.bsLedger.length, st.bsLedgerAt || '', eff.list.map((s) => `${s.month}@${s.exportedAt}`).join(','), JSON.stringify(st.bsConfig), JSON.stringify(st.estate || {}), st.broker.rows.length, st.broker.files.length, JSON.stringify(st.broker.flags).length].join('␟'));
+  if (S.histCache?.key !== key) {
+    // 증권사 거래내역 PDF가 있으면 그 계좌의 외부 순입금(달별)도 넘긴다
+    const investFlows = st.broker.rows.length ? Object.fromEntries(Object.entries(brokerAnalysis().months).map(([k, a]) => [k, a.inExt - a.outExt])) : null;
+    const h = buildHistory({ list: snapSummaries(), ledger: st.bsLedger, cfg: st.bsConfig, estate: st.estate || {}, investFlows });
+    S.histCache = { key, h: { ...h, fixed: eff.fixed, snaps: eff.list } };
+  }
+  return S.histCache.h;
+}
+/** 자산 추이를 볼 수 있는 달: 실제 스냅샷 달 + 복원한 달 */
+const assetMonths = () => [...new Set(assetHistory().points.map((p) => p.month))].sort();
+const hasEstimate = (H) => H.points.some((p) => p.est);
+const liquidOf = (s) => s.groups.현금성 + s.groups.저축;
+
+/** 선택 기간의 구간별 대표 점(각 구간의 마지막 달) — 보기 범위 필터를 적용한다 */
+function historyPoints(r, H) {
+  const sel = H.points.filter((p) => p.month >= r.from && p.month <= r.to);
+  return bucketsOf(sel.map((p) => p.month), r.unit).map((b) => {
+    const p = [...sel].reverse().find((x) => b.months.includes(x.month));
+    return { label: b.label, p, sum: applyScope(p.sum), cost: applyScope(p.cost) };
+  });
+}
+
+/** 자산 화면 맨 위 안내: 스냅샷 기준월 바로잡음, 복원 범위, 복원하지 못한 이유 */
+function historyNoteHtml(H) {
+  const st = S.store, R = H.restore, out = [];
+  if (H.fixed.length) {
+    out.push(`<p class="note warn small">기준월이 내보낸 날과 다른 스냅샷 ${H.fixed.length}개(${H.fixed.map((f) => `${ymFull(f.label)} → ${ymFull(f.month)}`).join(', ')})를 <b>내보낸 달</b>로 바로잡아 표시합니다. 뱅샐 잔액은 고른 기간과 상관없이 내보낸 날의 값 하나뿐이라, 과거 연도 파일의 잔액도 지금 잔액입니다.</p>`);
+  }
+  if (R.ok) {
+    out.push(`<p class="note small"><b>${ymFull(R.from)} ~ ${ymFull(R.to)}</b>은 뱅샐 가계부 내역으로 거꾸로 계산한 <b>추정값</b>입니다(은행·현금성·예적금은 내역 역산, 주식은 넣은 원금, 부동산은 매입가·보증금 기준). 실제 스냅샷은 ${H.snaps.map((s) => ymFull(s.month)).join(', ')}입니다.${R.notes.length ? ` <span class="warn">${esc(R.notes.join(' '))}</span>` : ''}${R.negatives.length ? ` <span class="warn">복원 잔액이 음수가 되는 계좌가 ${R.negatives.length}개 있어 내역이 일부 빠졌을 수 있습니다(추이 카드의 '추정 방식과 검증' 참고).</span>` : ''}</p>`);
+  } else if (st.snapshots.length) {
+    const why = !st.bsLedger.length ? '뱅샐 가계부 내역이 아직 없습니다. 내역이 들어 있는 뱅샐 ZIP(연도별 파일)을 넣으면 과거 월말 잔액을 복원합니다.' : R.stop;
+    out.push(`<p class="note small">자산 추이는 지금 뱅샐 스냅샷이 있는 달(${H.snaps.map((s) => ymFull(s.month)).join(', ')})만 표시합니다. 뱅샐 잔액은 내보낸 날 기준 값 하나라 과거 달은 가계부 내역으로 거꾸로 계산해야 합니다. <span class="warn">${esc(why)}</span></p>`);
+  }
+  return out.join('');
+}
+
+/** 추정 방식·검증 요약(홈 추이 카드와 계좌 잔액 화면 공통) */
+function restoreFactsHtml(H) {
+  const st = S.store, R = H.restore;
+  const led = R.accounts.filter((a) => a.method === 'ledger'), fix = R.accounts.filter((a) => a.method === 'static');
+  const chk = R.checks.map((c) => `<li>검증 ${ymFull(c.fromMonth)} ← ${ymFull(c.toMonth)}: 뒤 스냅샷에서 거꾸로 계산한 잔액과 앞 스냅샷 실제 잔액의 차이 합 <b class="${c.base && c.abs / c.base > 0.02 ? 'warn' : ''}">${won(c.abs)}</b>${c.base ? ` (잔액 합의 ${((c.abs / c.base) * 100).toFixed(1)}%)` : ''}${c.rows[0] && Math.abs(c.rows[0].diff) >= 1 ? ` · 가장 큰 차이 ${esc(c.rows[0].name)} ${sMan(c.rows[0].diff)}` : ''}</li>`).join('');
+  const un = R.unmatched.slice(0, 6);
+  const own = H.holdings.filter((h) => h.kind === 'own'), lease = H.holdings.filter((h) => h.kind === 'lease');
+  return `<ul class="facts small">
+    <li>복원 범위 <b>${ymFull(R.from)} ~ ${ymFull(R.to)}</b> (${R.months.length}개월) · 뱅샐 내역 ${esc(R.ledgerFrom || '-')} ~ ${esc(R.ledgerTo || '-')} · ${nf.format(st.bsLedger.length)}건</li>
+    <li>기준 잔액: ${H.snaps.map((s) => `${ymFull(s.month)} 스냅샷(추출 ${esc(fmtDateTime(s.exportedAt).slice(0, 10))})`).join(', ')}</li>
+    <li>계좌 ${R.accounts.length}개 중 <b>${led.length}개</b>는 내역으로 역산, ${fix.length}개는 내역이 없어 현재 값 그대로${fix.length ? ` (${fix.slice(0, 4).map((a) => esc(a.name)).join(', ')}${fix.length > 4 ? ' 등' : ''})` : ''}</li>
+    ${chk || '<li>검증: 실제 스냅샷이 한 시점뿐이라 아직 오차를 확인하지 못했습니다. 다음 달 뱅샐 파일을 넣으면 두 시점 사이 내역으로 자동 확인합니다.</li>'}
+    ${un.length ? `<li>복원에서 뺀 결제수단 ${R.unmatched.length}개: ${un.map((u) => `${esc(u.name)}<span class="muted">(${esc(u.kind)})</span>`).join(', ')}${R.unmatched.length > un.length ? ' 등' : ''}. 해지한 계좌가 여기 있으면 그 계좌의 과거 잔액은 빠져 있습니다.</li>` : ''}
+    <li>부동산: ${H.holdings.length ? `거래 이력 반영(보유 ${own.length}건${own.some((h) => h.to) ? ` · 그중 매도 ${own.filter((h) => h.to).length}건` : ''} · 거주 보증금 ${lease.length}건 · 지난 대출 ${H.holdings.flatMap((h) => h.loans).filter((l) => l.to).length}건)` : '<span class="warn">거래 이력이 없어 부동산·받은 보증금을 현재 값 그대로 두었습니다. 부동산 → 거래 이력에 매수·매도·전세를 넣으면 그 시점부터 반영합니다.</span>'}</li>
+    <li>주식·연금: 과거 시세가 없어 <b>넣은 돈 기준</b>(은행에서 증권·연금으로 보낸 이체를 거꾸로 뺌${st.broker.rows.length ? ', 증권사 PDF의 외부 순입금과 달마다 견줘 큰 쪽' : ''})입니다. 받는 쪽이 증권사 이름으로 적히지 않은 이체는 놓칠 수 있고, 평가손익은 실제 스냅샷 달에만 반영됩니다.</li>
+    ${R.negatives.length ? `<li class="warn">복원한 잔액이 음수가 되는 계좌 ${R.negatives.length}개: ${R.negatives.slice(0, 4).map((n) => `${esc(n.name)}(${ymFull(n.month)} ${man(n.min)})`).join(', ')}. 이 계좌에서 나간 돈의 내역이 뱅샐에 일부 빠져 있다는 뜻입니다(체크카드 결제가 카드 쪽에만 기록되는 경우 등). 이 계좌의 과거 잔액은 실제보다 낮게 나옵니다.</li>` : ''}
+    ${R.notes.map((n) => `<li class="warn">${esc(n)}</li>`).join('')}
+  </ul>`;
+}
+
+// ───────── 홈·자산: 순자산 추이(실제 + 추정) ─────────
+function historyTrendHtml(r, H, shownGroups) {
+  const mode = NW_MODES.some(([k]) => k === S.ui.nwMode) ? S.ui.nwMode : 'amt';
+  const seg = `<div class="seg sm" id="nw-mode">${NW_MODES.map(([k, l]) => `<button data-nw="${k}" class="${k === mode ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+  const P = r.empty ? [] : historyPoints(r, H);
+  if (!P.length) return `<section class="card"><h2>순자산 추이</h2>${seg}<p class="muted">선택한 기간에 자료가 없습니다. 기간을 넓혀 보세요.</p></section>`;
+  const labels = P.map((x) => x.label), first = P[0].cost, sc = first.scoped;
+  const nw = sc ? `순자산(${scopeLabel()})` : '순자산';
+  let body;
+  if (P.length < 2 && mode !== 'groups') body = '<p class="muted">기간 안에 점이 하나뿐입니다. 기간을 넓혀 보세요.</p>';
+  else if (mode === 'amt') body = comboChart({ labels, lines: [
+    { name: `${nw} · 추정(원가 기준)`, values: P.map((x) => x.cost.net), color: 'var(--brand)', dash: true, area: true },
+    { name: `${nw} · 실제 스냅샷(시세 기준)`, values: P.map((x) => (x.p.est ? null : x.sum.net)), color: '#b7791f', span: true, big: true },
+    { name: '현금성+저축(내역 복원)', values: P.map((x) => liquidOf(x.cost)), color: 'var(--c-accent)' },
+    { name: '부채', values: P.map((x) => x.cost.debt), color: 'var(--c-expense)', dash: true }] });
+  else if (mode === 'dAmt') body = comboChart({ labels, lines: [
+    { name: `${nw} 증감(원가 기준)`, values: P.map((x) => x.cost.net - first.net), color: 'var(--brand)', area: true },
+    { name: '현금성+저축 증감', values: P.map((x) => liquidOf(x.cost) - liquidOf(first)), color: 'var(--c-accent)' }] });
+  else if (mode === 'dPct') body = comboChart({ labels, money: false, fmt: (v) => `${Math.round(v * 10) / 10}%`, lines: [
+    { name: `${nw} 증감률(원가 기준)`, values: P.map((x) => (first.net ? (x.cost.net / Math.abs(first.net) - Math.sign(first.net)) * 100 : null)), color: 'var(--brand)', area: true },
+    { name: '현금성+저축 증감률', values: P.map((x) => (liquidOf(first) ? (liquidOf(x.cost) / liquidOf(first) - 1) * 100 : null)), color: 'var(--c-accent)' }] });
+  else if (mode === 'mbar') {
+    const d = P.map((x, i) => (i ? x.cost.net - P[i - 1].cost.net : null)).slice(1);
+    body = comboChart({ labels: labels.slice(1), bars: [{ name: `직전 구간 대비 ${nw} 증감(원가 기준)`, values: d, color: 'var(--c-income)', signColor: 'var(--c-expense)' }],
+      lines: [{ name: '기간 누적 증감', values: d.reduce((a, v, i) => [...a, (a[i - 1] || 0) + v], []), color: 'var(--brand)' }], barAxis: 'left' });
+  } else body = stackBars(labels, P.map((x) => x.cost.groups), shownGroups);
+  const last = P.at(-1);
+  const gap = !last.p.est ? last.sum.net - last.cost.net : null;
+  return `<section class="card" id="hist-trend"><div class="row between wrap"><h2>순자산 추이 <span class="muted small">${labels[0]} ~ ${labels.at(-1)} · ${r.unit === 'm' ? '월별' : r.unit === 'q' ? '분기별' : '연도별'}(각 구간 마지막 달) · 추정 포함</span></h2>${seg}</div>${body}
+    <p class="muted small">점선은 뱅샐 내역으로 거꾸로 계산한 <b>추정값(원가 기준)</b>, 굵은 점은 <b>실제 뱅샐 스냅샷(시세 기준)</b>입니다.${gap != null ? ` ${ym(last.p.month)}의 두 값 차이 <b class="${tone(gap)}">${sMan(gap)}원</b>은 부동산·주식의 평가손익(시세 − 원가)입니다.` : ''}${mode !== 'amt' ? ' 증감·구성은 기준을 맞추려고 모두 원가 기준으로 계산합니다.' : ''}</p>
+    <details><summary>추정 방식과 검증 보기</summary>${restoreFactsHtml(H)}<button class="link" data-go-acc="1">계좌별 월말 잔액 보기 →</button></details>
+  </section>`;
+}
+
+/** 시작·종료 시점 비교. 두 시점이 모두 실제 스냅샷이면 시세 기준, 하나라도 추정이면 원가 기준으로 맞춘다 */
+function historyChangeHtml(r, H, shownGroups) {
+  if (r.empty) return '';
+  const before = H.points.filter((p) => p.month < r.from).at(-1);
+  const inR = H.points.filter((p) => p.month >= r.from && p.month <= r.to);
+  const A = before || inR[0], Z = inR.at(-1);
+  if (!A || !Z) return '';
+  const market = !A.est && !Z.est;
+  const a = applyScope(market ? A.sum : A.cost), b = applyScope(market ? Z.sum : Z.cost);
+  const same = A === Z;
+  const between = flowStats().flow.filter((x) => x.month > A.month && x.month <= Z.month);
+  const saved = between.reduce((s, x) => s + x.saving, 0);
+  const dNet = b.net - a.net;
+  const rows = [...shownGroups.map((g) => ({ name: g, d: b.groups[g] - a.groups[g] })), ...(assetScope().debt ? [{ name: '부채(감소가 +)', d: a.debt - b.debt }] : [])].filter((x) => Math.abs(x.d) >= 1);
+  const max = Math.max(1, ...rows.map((x) => Math.abs(x.d)));
+  const tag = (p) => (p.est ? '<span class="pill">추정</span>' : `<span class="pill on">실제 · 추출 ${esc(fmtDateTime(p.snap.exportedAt).slice(0, 10))}</span>`);
+  const zGap = !Z.est && !market ? applyScope(Z.sum).net - b.net : null;
+  const detail = A.est ? [...A.cost.detail].sort((x, y) => (x.side === y.side ? Math.abs(y.value) - Math.abs(x.value) : x.side === 'asset' ? -1 : 1)) : [];
+  return `<section class="card">
+    <h2>${b.scoped ? '보기 범위' : '순자산'} 변화 분석 <span class="muted small">${esc(scopeLabel())} · ${market ? '시세 기준(실제 스냅샷끼리)' : '원가 기준(추정 포함)'}</span></h2>
+    <p class="small">선택 기간 <b>${ymFull(r.from)} ~ ${ymFull(r.to)}</b> → 비교 시점 ${monthLabel(A.month)} ${tag(A)} → ${monthLabel(Z.month)} ${tag(Z)}</p>
+    ${same ? '<p class="muted">기간 안에 비교할 시점이 하나뿐입니다. 기간을 넓혀 보세요.</p>' : `
+    <div class="kpis">
+      <div class="kpi"><div class="k-label">시작 금액</div><div class="k-val">${man(a.net)}원</div><span class="delta">${ym(A.month)}${A.est ? ' · 추정' : ''}</span></div>
+      <div class="kpi"><div class="k-label">종료 금액${market ? '' : ' (원가 기준)'}</div><div class="k-val">${man(b.net)}원</div><span class="delta">${ym(Z.month)}${zGap != null ? ` · 시세 기준 ${man(b.net + zGap)}` : ''}</span></div>
+      <div class="kpi"><div class="k-label">증감액 · 증감률</div><div class="k-val ${tone(dNet)}">${sMan(dNet)}원</div><span class="delta">${sPct(a.net ? (dNet / Math.abs(a.net)) * 100 : null, 2)}</span></div>
+      <div class="kpi"><div class="k-label">원인 나누기 (추정)</div><div class="k-val small-val">저축 ${sMan(saved)}</div><span class="delta">${market ? '평가·기타' : '매도 차익·기타'} ${sMan(dNet - saved)} · 가계부 ${between.length}개월</span></div>
+    </div>
+    <div class="sbars">${rows.map((x) => `<div class="sbar"><span class="sb-name">${esc(x.name)}</span><span class="sb-track"><span class="sb-mid"></span><span class="sb-fill ${x.d < 0 ? 'neg' : 'pos'}" style="${x.d < 0 ? 'right:50%' : 'left:50%'};width:${(Math.abs(x.d) / max) * 50}%"></span></span><span class="sb-val ${x.d < 0 ? 'neg' : 'pos'}">${sMan(x.d)}</span></div>`).join('')}</div>
+    <p class="muted small">저축은 편한가계부 수입−지출 합계입니다. ${market ? '나머지는 주가·시세 변동과 가계부 누락 등을 합친 추정치입니다.' : '원가 기준에서는 주가·시세 변동이 빠지므로, 나머지는 부동산 매도 차익과 가계부에 없는 수입·지출, 복원 오차입니다.'}${zGap != null ? ` ${ym(Z.month)} 실제 스냅샷(시세 기준)은 원가 기준보다 <b class="${tone(zGap)}">${sMan(zGap)}원</b> 많습니다(평가손익).` : ''}</p>
+    ${detail.length ? `<details><summary>${monthLabel(A.month)} 추정 내역 보기 (${detail.length}개 항목)</summary><div class="scroll"><table class="tbl num"><thead><tr><th>항목</th><th>금액</th><th>계산 방식</th></tr></thead><tbody>
+      ${detail.map((d) => `<tr><td>${esc(d.name)} <span class="muted small">${d.side === 'debt' ? '부채' : esc(d.group)}</span></td><td class="nowrap ${d.side === 'debt' ? 'neg' : ''}">${d.side === 'debt' ? '−' : ''}${won(d.value)}</td><td class="muted small" style="text-align:left">${esc(d.how)}</td></tr>`).join('')}
+      </tbody></table></div></details>` : ''}`}
+  </section>`;
+}
+function bindHistory() {
+  document.querySelectorAll('#main [data-go-acc]').forEach((b) => { b.onclick = () => go('cash', 'acc'); });
+}
+
+// ───────── 현금·소비 › 계좌 잔액: 과거 월말 잔액 ─────────
+function restoreCardHtml() {
+  const H = assetHistory(), R = H.restore, st = S.store;
+  if (!R.ok) {
+    const why = !st.bsLedger.length ? '뱅샐 가계부 내역이 아직 없습니다.' : R.stop || '복원할 수 있는 달이 없습니다.';
+    return `<section class="card"><h2>과거 월말 잔액 <span class="muted small">뱅샐 내역으로 복원</span></h2>
+      <p class="muted">뱅샐 내보내기의 잔액은 내보낸 날 값 하나뿐입니다. 연도별로 내보낸 뱅샐 ZIP의 <b>가계부 내역</b>이 있으면, 그 잔액에서 입출금을 거꾸로 빼 과거 월말 잔액을 계산합니다(분류가 정리되어 있지 않아도 됩니다).</p>
+      <p class="note warn small">${esc(why)} 과거 연도 ZIP을 구글드라이브의 같은 폴더에 두고 '드라이브 새 파일 확인·반영'을 누르거나, 설정 → 데이터 넣기에 끌어다 놓으세요.</p></section>`;
+  }
+  const T = accountTable(H.snaps, R);
+  const r = periodRange('acc', T.months, { def: 'all' });
+  const B = bucketsOf(r.months, r.unit);
+  const pick = (b) => b.months.at(-1);
+  const cols = B.map((b) => ({ label: b.label, m: pick(b), est: T.est.has(pick(b)) }));
+  const rows = T.rows.filter((a) => cols.some((c) => Math.round(a.values[c.m] || 0) !== 0));
+  const tot = (m) => T.rows.reduce((s, a) => s + (a.dup && (a.values[m] || 0) < 0 ? 0 : a.values[m] || 0), 0);
+  const top = [...rows].filter((a) => !a.dup).sort((x, y) => Math.abs(y.amount) - Math.abs(x.amount)).slice(0, 3);
+  const colors = ['var(--c-accent)', '#8a6fb0', '#2b9aa8'];
+  const cell = (v) => (v == null ? '<span class="muted">-</span>' : `<span class="${v < 0 ? 'neg' : ''}">${man(v)}</span>`);
+  return `${periodBar(r, { what: '계좌 잔액' })}
+  <section class="card" id="restore-card"><h2>과거 월말 잔액 <span class="muted small">현금성·저축 계좌 · 뱅샐 내역으로 복원 · ${ym(r.from)}~${ym(r.to)}</span></h2>
+    ${cols.length > 1 ? comboChart({ labels: cols.map((c) => c.label), lines: [{ name: '현금성+저축 합계', values: cols.map((c) => tot(c.m)), color: 'var(--brand)', area: true },
+      ...top.map((a, i) => ({ name: a.name, values: cols.map((c) => a.values[c.m]), color: colors[i], span: true }))] }) : '<p class="muted">기간 안에 점이 하나뿐입니다.</p>'}
+    <div class="scroll mt-s"><table class="tbl num restore-tbl"><thead><tr><th>계좌</th>${cols.map((c) => `<th class="nowrap">${c.label}${c.est ? '' : ' <span class="pill on">실제</span>'}</th>`).join('')}</tr></thead>
+      <tbody><tr class="sel"><td><b>합계</b> <span class="muted small">마이너스통장 제외</span></td>${cols.map((c) => `<td class="nowrap"><b>${man(tot(c.m))}</b></td>`).join('')}</tr>
+      ${rows.map((a) => `<tr><td>${esc(a.name)} <span class="muted small">${esc(a.group)}${a.method === 'static' ? ' · 내역 없음(현재 값)' : ''}${a.negative ? ' · <span class="warn">내역 누락 의심</span>' : ''}${a.dup ? ' · 마이너스통장' : ''}${a.merged ? ' · 같은 이름 합산' : ''}</span></td>${cols.map((c) => `<td class="nowrap">${cell(a.values[c.m])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+    <p class="muted small">각 구간 마지막 달의 월말 잔액. '실제'는 뱅샐 스냅샷, 나머지는 그 잔액에서 이후 입출금을 거꾸로 뺀 값입니다. 은행 앱의 과거 잔액과 한두 달만 맞춰 보면 복원이 맞는지 확인할 수 있습니다.</p>
+    <details><summary>복원 방식과 검증</summary>${restoreFactsHtml(H)}
+      ${R.checks.length ? `<div class="scroll"><table class="tbl num"><thead><tr><th>검증 (${ymFull(R.checks.at(-1).fromMonth)} 시점)</th><th>거꾸로 계산</th><th>실제 스냅샷</th><th>차이</th></tr></thead><tbody>${R.checks.at(-1).rows.slice(0, 12).map((x) => `<tr><td>${esc(x.name)}</td><td class="nowrap">${won(x.restored)}</td><td class="nowrap">${x.absent ? '<span class="muted">없음</span>' : won(x.actual)}</td><td class="nowrap ${Math.abs(x.diff) >= 1 ? 'warn' : ''}">${sMan(x.diff)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+      ${R.unmatched.length ? `<div class="scroll"><table class="tbl num"><thead><tr><th>복원에서 뺀 결제수단</th><th>구분</th><th>건수</th><th>들어온 돈</th><th>나간 돈</th></tr></thead><tbody>${R.unmatched.slice(0, 15).map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.kind)}</td><td>${nf.format(u.rows)}</td><td class="nowrap">${man(u.in)}</td><td class="nowrap">${man(u.out)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+    </details>
+  </section>`;
 }
 
 })();

@@ -1,6 +1,6 @@
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.10.0';
+const APP_VERSION = '0.11.0';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><rect x="104" y="292" width="72" height="120" rx="20" fill="#f6f5f2" opacity=".55"/><rect x="220" y="220" width="72" height="192" rx="20" fill="#f6f5f2" opacity=".8"/><rect x="336" y="140" width="72" height="272" rx="20" fill="#f6f5f2"/><circle cx="372" cy="92" r="30" fill="#f2c14e"/></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -796,14 +796,21 @@ const brokerAnalysis = () => {
   return S.brokerCache.a;
 };
 
+/** 같은 달에 더 늦게 내보낸 스냅샷이 이미 있으면 잔액은 그대로 둔다(과거 연도 파일은 가계부 내역만 쓰는 셈) */
+const newerSnapshot = (b) => S.store.snapshots.find((x) => x.month === b.month && (x.exportedAt || '') > (b.exportedAt || ''));
 function saveSnapshot(b) {
   const st = S.store;
-  const snap = { id: hashId(`${b.month}␟${b.exportedAt}`), month: b.month, exportedAt: b.exportedAt, source: b.name, accounts: b.parsed.accounts, holdings: b.parsed.holdings, loans: b.parsed.loans, insurance: b.parsed.insurance };
-  st.snapshots = [...st.snapshots.filter((x) => x.month !== b.month), snap].sort((x, y) => x.month.localeCompare(y.month));
-  st.bsImports.push({ at: new Date().toISOString(), file: b.name, month: b.month, exportedAt: b.exportedAt, ledger: b.ledger?.length || 0 });
+  const kept = newerSnapshot(b);
+  if (!kept) {
+    const snap = { id: hashId(`${b.month}␟${b.exportedAt}`), month: b.month, exportedAt: b.exportedAt, source: b.name, accounts: b.parsed.accounts, holdings: b.parsed.holdings, loans: b.parsed.loans, insurance: b.parsed.insurance };
+    // 같은 내보내기를 다른 기준월로 저장해 둔 것(잔액이 같은 중복)은 지운다
+    st.snapshots = [...st.snapshots.filter((x) => x.month !== b.month && !(x.exportedAt === b.exportedAt && snapMisdated(x))), snap].sort((x, y) => x.month.localeCompare(y.month));
+  }
+  st.bsImports.push({ at: new Date().toISOString(), file: b.name, month: b.month, exportedAt: b.exportedAt, ledger: b.ledger?.length || 0, range: b.range || null, balance: !kept });
   if (b.ledger?.length) { st.bsLedger = mergeLedger(st.bsLedger, b.ledger, b.range); st.bsLedgerAt = new Date().toISOString(); }
+  S.histCache = null;
 }
-async function markApplied(key, meta) { (S.profile.applied ||= {})[key] = meta; await DB.set(kP(), S.profile); }
+async function markApplied(key, meta) { (S.profile.applied ||= {})[key] = meta; if (key === 'bs' && meta?.id) (S.profile.applied.bsFiles ||= {})[meta.id] = meta.modifiedTime; await DB.set(kP(), S.profile); }
 const autoSources = () => !Sync.viewOnly() && S.profile?.driveRead && S.profile.autoSources !== false && Drive.canRead();
 
 /** 동기화 버튼: 드라이브 동기화 후, PC라면 드라이브의 새 편한가계부 백업·뱅샐 ZIP을 자동 반영 */
@@ -833,23 +840,34 @@ async function checkDriveSources({ quiet = false } = {}) {
       }
       pr.applied.mm = { name: mm.name, modifiedTime: mm.modifiedTime, id: mm.id }; pr.lastMm = pr.applied.mm;
     }
-    const bs = await Drive.latestBanksalad();
-    if (bs && pr.applied.bs?.modifiedTime !== bs.modifiedTime) {
-      const buf = await Drive.bytes(bs.id);
-      const meta = { name: bs.name, modifiedTime: bs.modifiedTime, id: bs.id };
-      pr.lastBs = meta;
-      const base = { name: bs.name, lastModified: Date.parse(bs.modifiedTime), origin: `구글드라이브 · ${fmtTime(bs.modifiedTime)} 저장`, driveKey: 'bs', driveMeta: meta, buffer: buf };
-      const need = await zipNeedsPassword(buf);
+    // 뱅샐 ZIP: 아직 반영하지 않은 파일을 모두 읽는다(과거 연도 파일의 가계부 내역이 있어야 과거 잔액을 복원할 수 있다). 기간이 이른 파일부터.
+    pr.applied.bsFiles ||= {};
+    if (pr.applied.bs?.id && !pr.applied.bsFiles[pr.applied.bs.id]) pr.applied.bsFiles[pr.applied.bs.id] = pr.applied.bs.modifiedTime;
+    const zips = (await Drive.allBanksalad()).filter((f) => pr.applied.bsFiles[f.id] !== f.modifiedTime)
+      .sort((a, b) => (ledgerRange(a.name)?.to || '').localeCompare(ledgerRange(b.name)?.to || '') || a.modifiedTime.localeCompare(b.modifiedTime));
+    let bsOk = 0, bsRows = 0, bsLocked = null;
+    const bsMonths = new Set();
+    for (const [i, f] of zips.entries()) {
+      Sync.set('busy', `뱅샐 파일 읽는 중… ${i + 1}/${zips.length}`);
+      const buf = await Drive.bytes(f.id);
+      const meta = { name: f.name, modifiedTime: f.modifiedTime, id: f.id };
+      const base = { name: f.name, lastModified: Date.parse(f.modifiedTime), origin: `구글드라이브 · ${fmtTime(f.modifiedTime)} 저장`, driveKey: 'bs', driveMeta: meta, buffer: buf };
       try {
+        const need = await zipNeedsPassword(buf);
         if (need && !st.settings.bsPassword) throw Object.assign(new Error(), { code: 'password' });
         await loadBanksalad(base, need ? st.settings.bsPassword : null);
-        if (S.pendingBs.ok) { saveSnapshot(S.pendingBs); done.push(`뱅샐 ${monthLabel(S.pendingBs.month)} 스냅샷`); pr.applied.bs = meta; S.pendingBs = null; }
+        const b = S.pendingBs;
+        S.pendingBs = null;
+        if (b.ok) { saveSnapshot(b); bsOk++; bsRows += b.ledger?.length || 0; bsMonths.add(b.month); }
+        pr.applied.bsFiles[f.id] = f.modifiedTime;
+        if (b.ok) { pr.applied.bs = meta; pr.lastBs = meta; }
       } catch (e) {
-        if (e.code !== 'password') throw e;
-        S.pendingBs = { ...base, needPassword: true };
-        done.push('뱅샐 파일은 비밀번호 입력 필요(설정 화면)');
+        if (e.code === 'password') bsLocked = { ...base, needPassword: true };
+        else pr.applied.bsFiles[f.id] = f.modifiedTime;   // 뱅샐 파일이 아닌 ZIP 등 읽을 수 없는 파일은 다시 시도하지 않는다
       }
     }
+    if (bsOk) done.push(`뱅샐 ${bsOk > 1 ? `${bsOk}개 파일 · ` : ''}${[...bsMonths].sort().map(monthLabel).join('·')} 스냅샷${bsRows ? ` · 내역 ${nf.format(bsRows)}건` : ''}`);
+    if (bsLocked) { S.pendingBs = bsLocked; done.push('뱅샐 파일은 비밀번호 입력 필요(설정 화면)'); }
     const pdfs = (await Drive.brokerPdfs()).filter((f) => (pr.applied.pdf ||= {})[f.id] !== f.modifiedTime);
     if (pdfs.length) {
       const items = [];
@@ -862,7 +880,7 @@ async function checkDriveSources({ quiet = false } = {}) {
       }
     }
     await DB.set(kP(), pr);
-    if (done.length) { await persist(); S.ui.month = null; toast(`드라이브에서 반영: ${done.join(' · ')}`, 'ok'); renderApp(); }
+    if (done.length) { Sync.set(Sync.connected() ? 'ok' : 'off'); await persist(); S.ui.month = null; toast(`드라이브에서 반영: ${done.join(' · ')}`, 'ok'); renderApp(); }
     else { Sync.set(Sync.connected() ? 'ok' : 'off'); if (!quiet) toast('드라이브에 새 가계부·뱅샐·증권사 파일이 없습니다.'); }
   } catch (e) { Sync.set(Sync.connected() ? 'error' : 'off', e.message); toast(e.message || '드라이브 파일 확인 실패', 'error'); }
 }
@@ -876,14 +894,18 @@ function ingestCard() {
     <label class="check inline"><input type="checkbox" name="keep"> 이 비밀번호 기억 (PIN으로 암호화해 보관)</label><button class="primary">열기</button><button type="button" class="ghost" id="bs-cancel">취소</button></form></div>`;
   else if (b) {
     const prevSnap = st.snapshots.find((x) => x.month === b.month);
+    const keptSnap = b.ok ? newerSnapshot(b) : null;
+    const natural = b.ok ? snapshotMonth(b.exportedAt) : null;
+    const offMonth = b.ok && Math.abs(monthsDiff(b.month, natural)) > 1;
     const preview = b.ok ? snapshotSummary({ ...b.parsed, month: b.month, exportedAt: b.exportedAt }, st.bsConfig) : null;
     bsHtml = `<div class="preview"><h3>뱅크샐러드 미리보기 · ${esc(b.name)}</h3>
     ${b.ok ? `<ul class="plan">
-      <li>내보낸 시각 <b>${esc(fmtDateTime(b.exportedAt))}</b> → <label class="inline-label">기준월 <input type="month" id="bs-month" value="${b.month}"></label> ${prevSnap ? '<span class="warn">이 달 스냅샷을 새 파일로 바꿉니다</span>' : '<span class="muted">새 달</span>'}</li>
+      <li>내보낸 시각 <b>${esc(fmtDateTime(b.exportedAt))}</b> → <label class="inline-label">기준월 <input type="month" id="bs-month" value="${b.month}"></label> ${keptSnap ? `<span class="muted">이 달에는 더 늦게 내보낸 스냅샷(${esc(fmtDateTime(keptSnap.exportedAt))})이 있어 잔액은 그대로 두고 가계부 내역만 합칩니다</span>` : prevSnap ? '<span class="warn">이 달 스냅샷을 새 파일로 바꿉니다</span>' : '<span class="muted">새 달</span>'}</li>
+      ${offMonth ? `<li class="warn">기준월이 내보낸 달(${monthLabel(natural)})과 다릅니다. 뱅샐 잔액은 고른 기간과 상관없이 <b>내보낸 날의 값</b>이라 과거 달로 저장해도 그때 잔액이 되지 않습니다. 이렇게 저장하면 화면에서는 내보낸 달로 바로잡아 표시하고, 과거 흐름은 가계부 내역으로 복원합니다.</li>` : ''}
       <li>계좌·자산 ${b.parsed.accounts.filter((a) => a.side === 'asset').length}개 · 부채 ${b.parsed.accounts.filter((a) => a.side === 'debt').length}개 · 보유 종목 ${b.parsed.holdings.length}개 · 대출 ${b.parsed.loans.length}건 · 보험 ${b.parsed.insurance.length}건</li>
       ${b.parsed.accounts.filter((a) => a.dup).map((a) => `<li class="muted">${esc(a.name)} ${won(a.amount)}: ${esc(a.dup)}</li>`).join('')}
       <li>순자산 미리보기 <b>${won(preview.net)}</b> (총자산 ${man(preview.assets)} − 부채 ${man(preview.debt)}, 지분·제외 보정 반영)</li>
-      <li>가계부 내역 ${nf.format(b.ledger?.length || 0)}건${b.range ? ` (${b.range.from} ~ ${b.range.to})` : ''} → <b>분류</b> 탭의 분류 점검에 사용 (수입·지출 통계는 편한가계부 기준 유지)</li>
+      <li>가계부 내역 ${nf.format(b.ledger?.length || 0)}건${b.range ? ` (${b.range.from} ~ ${b.range.to})` : ''} → 분류 점검과 <b>과거 월말 잔액 복원</b>에 사용 (수입·지출 통계는 편한가계부 기준 유지)</li>
       <li class="muted">고객정보(이름·신용점수) 영역은 읽지 않습니다.</li>
     </ul><div class="row"><button class="primary" id="bs-ok">저장</button><button class="ghost" id="bs-cancel">취소</button></div>` : `<p class="neg">${esc(b.error)}</p><button class="ghost" id="bs-cancel">닫기</button>`}</div>`;
   }
@@ -911,7 +933,7 @@ function ingestCard() {
       </div>
       <div class="src">
         <h3>② 뱅크샐러드 <span class="muted small">잔액·증권·대출</span></h3>
-        <p class="muted small">뱅크샐러드 <b>설정 → 데이터 내보내기 → 파일로 받기</b>로 받은 ZIP을 구글드라이브에 저장해 두면 버튼으로, 아니면 아래에 끌어다 놓으세요. 기간은 아무거나 괜찮고 <b>내보낸 날</b> 기준 잔액이 저장됩니다.</p>
+        <p class="muted small">뱅크샐러드 <b>설정 → 데이터 내보내기 → 파일로 받기</b>로 받은 ZIP을 구글드라이브에 저장해 두면 버튼으로, 아니면 아래에 끌어다 놓으세요. 잔액은 기간과 상관없이 <b>내보낸 날</b> 값이 저장됩니다. <b>과거 연도 파일</b>도 같은 폴더에 두면 가계부 내역으로 과거 월말 잔액을 복원합니다('드라이브 새 파일 확인·반영'이 모두 읽습니다).</p>
         <div class="row"><button id="bs-drive">드라이브에서 최신 파일 가져오기</button></div>${last(pr.lastBs)}
       </div>
       <div class="src">
@@ -1047,11 +1069,12 @@ function bindIngest() {
   if ($('#bs-month')) $('#bs-month').onchange = (e) => { if (e.target.value) { S.pendingBs.month = e.target.value; renderApp(); } };
   if ($('#bs-ok')) $('#bs-ok').onclick = async () => {
     const b = S.pendingBs;
+    const keptOld = !!newerSnapshot(b);
     saveSnapshot(b);
     if (b.driveMeta) await markApplied('bs', b.driveMeta);
     await persist();
     S.pendingBs = null; S.ui.snapMonth = b.month;
-    toast(`${monthLabel(b.month)} 자산 스냅샷을 저장했습니다.`, 'ok');
+    toast(keptOld ? `가계부 내역 ${nf.format(b.ledger?.length || 0)}건을 합쳤습니다. 잔액은 더 늦게 내보낸 스냅샷을 그대로 씁니다.` : `${monthLabel(b.month)} 자산 스냅샷을 저장했습니다.`, 'ok');
     if (!S.pendingImport) S.view = 'asset';
     renderApp();
   };
@@ -1135,7 +1158,8 @@ function viewData(main) {
         <li>미분류 지출 ${dc.unclassified.length ? `<b class="warn">${dc.unclassified.length}건 (${won(dc.unclassified.reduce((s, t) => s + t.amount, 0))})</b>` : '없음'}</li>
         <li>소득 아님 표시 ${Object.values(st.flags).filter((f) => f.nonIncome).length}건</li>
         <li>가계부 계좌 ${dc.accounts.length}개</li>
-        <li>뱅크샐러드 스냅샷 ${st.snapshots.length ? `<b>${st.snapshots.length}개월</b> (${st.snapshots.map((x) => x.month).join(', ')})` : '없음'}</li>
+        <li>뱅크샐러드 스냅샷 ${st.snapshots.length ? (() => { const e = effectiveSnapshots(st.snapshots); return `<b>${e.list.length}개월</b> (${e.list.map((x) => `${x.month} · 추출 ${esc(fmtDateTime(x.exportedAt).slice(0, 10))}`).join(', ')})${e.fixed.length ? ` <span class="warn">· 기준월이 내보낸 날과 달라 바로잡은 것 ${e.fixed.length}개</span>` : ''}`; })() : '없음'}</li>
+        <li>뱅샐 가계부 내역 ${st.bsLedger.length ? (() => { const R = assetHistory().restore; return `<b>${nf.format(st.bsLedger.length)}건</b> · ${esc(st.bsLedger[0].d.slice(0, 10))} ~ ${esc(st.bsLedger.at(-1).d.slice(0, 10))} · 과거 잔액 복원 ${R.ok ? `${R.from} ~ ${R.to}` : `<span class="warn">안 됨 (${esc(R.stop)})</span>`}`; })() : '없음'}</li>
       </ul>
       ${dc.unclassified.length ? `<details><summary>미분류 지출 보기</summary><table class="tbl"><tbody>${dc.unclassified.map((t) => `<tr><td class="nowrap">${t.date.slice(0, 10)}</td><td>${esc(t.description)}</td><td class="r">${won(t.amount)}</td></tr>`).join('')}</tbody></table></details>` : ''}
       <h2 class="mt">불러오기 기록</h2>

@@ -5,9 +5,10 @@ const NW_MODES = [['amt', '금액'], ['dAmt', '시작 대비 증감액'], ['dPct
 const finOf = (s) => BS_GROUPS.filter((g) => !['부동산', '차량·동산'].includes(g) && assetScope().groups.includes(g)).reduce((a, g) => a + s.groups[g], 0);
 /** 스냅샷 목록 + 기간 → 추이 카드 HTML과 변화 분석 카드 HTML */
 function netWorthPeriod(list, key = 'home') {
-  const r = periodRange(key, list.map((x) => x.sum.month), { def: 'all' });
+  const H = assetHistory();
+  const r = periodRange(key, assetMonths(), { def: 'all' });
   const w = pointWindow(list, r, (x) => x.sum.month);
-  return { r, w };
+  return { r, w, H };
 }
 function netWorthTrendHtml(r, w, shownGroups) {
   const mode = NW_MODES.some(([k]) => k === S.ui.nwMode) ? S.ui.nwMode : 'amt';
@@ -78,12 +79,12 @@ function catChanges(txs, r, p) {
     return { name, now: a, before: b, d: a - b };
   }).filter((x) => Math.abs(x.d) >= 1e4).sort((x, y) => Math.abs(y.d) - Math.abs(x.d));
 }
-function changesHtml(ch, r, p) {
-  if (!p) return '<p class="muted">직전 같은 길이 기간의 가계부가 없어 증감을 비교할 수 없습니다.</p>';
+function changesHtml(ch, r, p, half = false) {
+  if (!p) return '<p class="muted">비교할 만큼 가계부가 쌓이지 않았습니다(4개월 이상 필요).</p>';
   const up = ch.filter((x) => x.d > 0).slice(0, 5), down = ch.filter((x) => x.d < 0).slice(0, 5);
   const max = Math.max(1, ...[...up, ...down].map((x) => Math.abs(x.d)));
   const bar = (x) => `<div class="sbar"><span class="sb-name">${esc(x.name)}</span><span class="sb-track"><span class="sb-mid"></span><span class="sb-fill ${x.d > 0 ? 'neg' : 'pos'}" style="${x.d < 0 ? 'right:50%' : 'left:50%'};width:${(Math.abs(x.d) / max) * 50}%"></span></span><span class="sb-val ${x.d > 0 ? 'neg' : 'pos'}">${sMan(x.d)}</span></div>`;
-  return `<p class="muted small">월평균 비교 · 이번 기간 ${ym(r.from)}~${ym(r.to)} vs 직전 ${ym(p.from)}~${ym(p.to)} (기간 길이가 달라도 월평균으로 비교)</p>
+  return `<p class="muted small">월평균 비교 · ${half ? `기간 뒤쪽 절반 ${ym(r.from)}~${ym(r.to)} vs 앞쪽 절반 ${ym(p.from)}~${ym(p.to)} (앞선 자료가 없어 선택 기간을 반으로 나눠 비교)` : `이번 기간 ${ym(r.from)}~${ym(r.to)} vs 직전 ${ym(p.from)}~${ym(p.to)} (기간 길이가 달라도 월평균으로 비교)`}</p>
     <div class="grid2 inner"><div><h3>늘어난 지출</h3>${up.length ? `<div class="sbars">${up.map(bar).join('')}</div>` : '<p class="muted small">없음</p>'}</div>
     <div><h3>줄어든 지출</h3>${down.length ? `<div class="sbars">${down.map(bar).join('')}</div>` : '<p class="muted small">없음</p>'}</div></div>`;
 }
@@ -96,7 +97,9 @@ function viewCashFlow(el, months) {
   const T = agg(rows), Pv = p ? agg(prows) : null;
   const sv = savingsByMonth(txs, st.settings.savingsKeywords);
   const saved = r.months.reduce((s, m) => s + (sv[m] || 0), 0);
-  const ch = catChanges(txs, r, p);
+  const cb = changeBasis(r, p);
+  const ch = cb ? catChanges(txs, cb.cur, cb.prev) : [];
+  const hv = cb?.half ? { cur: agg(flowAll.filter((x) => cb.cur.set.has(x.month))), prev: agg(flowAll.filter((x) => cb.prev.set.has(x.month))) } : null;
   const B = bucketsOf(r.months, r.unit);
   const bsum = (b, k) => rows.filter((x) => b.months.includes(x.month)).reduce((s, x) => s + x[k], 0);
   const inc = incomeByCategory(txs, r.set, st.flags);
@@ -114,8 +117,9 @@ function viewCashFlow(el, months) {
   </section>
   <p class="note small">저축 중 저축·투자 계좌 납입 <b>${man(saved)}원</b>(저축에 이미 포함)${T.nonIncome ? ` · '소득 아님' 입금 ${man(T.nonIncome)}원은 수입에서 뺌` : ''}</p>
   <section class="card"><h2>흐름과 변화 원인</h2>
-    ${p ? `<p>${T.ae >= Pv.ae ? '지출 월평균이' : '지출 월평균이'} 직전 같은 기간보다 <b class="${T.ae > Pv.ae ? 'neg' : 'pos'}">${sMan(T.ae - Pv.ae)}원</b> ${T.ae > Pv.ae ? '늘었습니다' : '줄었습니다'}.${big ? ` 가장 크게 달라진 분류는 <b>${esc(big.name)}</b>(월 ${sMan(big.d)})입니다.` : ''} 저축률은 ${pct(Pv.rate)} → ${pct(T.rate)}.</p>` : ''}
-    ${changesHtml(ch, r, p)}
+    ${p ? `<p>지출 월평균이 직전 같은 기간보다 <b class="${T.ae > Pv.ae ? 'neg' : 'pos'}">${sMan(T.ae - Pv.ae)}원</b> ${T.ae > Pv.ae ? '늘었습니다' : '줄었습니다'}.${big ? ` 가장 크게 달라진 분류는 <b>${esc(big.name)}</b>(월 ${sMan(big.d)})입니다.` : ''} 저축률은 ${pct(Pv.rate)} → ${pct(T.rate)}.</p>`
+      : hv ? `<p>기간 뒤쪽 절반의 지출 월평균이 앞쪽 절반보다 <b class="${hv.cur.ae > hv.prev.ae ? 'neg' : 'pos'}">${sMan(hv.cur.ae - hv.prev.ae)}원</b> ${hv.cur.ae > hv.prev.ae ? '늘었습니다' : '줄었습니다'}.${big ? ` 가장 크게 달라진 분류는 <b>${esc(big.name)}</b>(월 ${sMan(big.d)})입니다.` : ''} 저축률은 ${pct(hv.prev.rate)} → ${pct(hv.cur.rate)}.</p>` : ''}
+    ${cb ? changesHtml(ch, cb.cur, cb.prev, cb.half) : changesHtml([], r, null)}
   </section>
   <section class="card"><h2>${r.unit === 'm' ? '월별' : r.unit === 'q' ? '분기별' : '연도별'} 수입·지출·저축</h2>
     ${B.length ? comboChart({ labels: B.map((b) => b.label), bars: [{ name: '수입', values: B.map((b) => bsum(b, 'income')), color: 'var(--c-income)' }, { name: '지출', values: B.map((b) => bsum(b, 'expense')), color: 'var(--c-expense)' }], lines: [{ name: '저축', values: B.map((b) => bsum(b, 'saving')), color: 'var(--brand)' }], barAxis: 'left' }) : '<p class="muted">기간 안에 가계부가 없습니다.</p>'}
@@ -152,7 +156,8 @@ function viewSpendP(el, months) {
   const varV = B.map((b) => allCats.filter((c) => !fx.includes(c)).reduce((s, c) => s + v(b, c), 0));
   const fixT = fixedV.reduce((s, x) => s + x, 0), varT = varV.reduce((s, x) => s + x, 0);
   const prevTotal = p ? spendingByCategory(txs, p.set).reduce((s, c) => s + c.amount, 0) / (p.months.length || 1) : null;
-  const ch = catChanges(txs, r, p);
+  const cb = changeBasis(r, p);
+  const ch = cb ? catChanges(txs, cb.cur, cb.prev) : [];
   const trend = cat ? B.map((b) => v(b, cat)) : [];
   const subs = cat ? spendingBySub(txs, r.set, cat) : [];
   const merchants = cat ? topMerchants(txs, r.set, cat, 12) : [];
@@ -192,7 +197,7 @@ function viewSpendP(el, months) {
     <section class="card"><h2>이번 달 소비 속도 <span class="muted small">현재 기준 · ${monthLabel(curM)}</span></h2>
       ${lineChart({ labels: Array.from({ length: 31 }, (_, i) => `${i + 1}일`), series: [{ name: monthLabel(curM), values: curCum.map((x, i) => (i < lastDay ? x : null)), color: 'var(--c-expense)', area: true }, ...(avgCum ? [{ name: `직전 ${prevMs.length}개월 평균`, values: avgCum, color: 'var(--c-trf)', dash: true }] : [])], height: 220, compact: true })}
       ${avgCum ? `<p class="note ${paceDiff > 0 ? 'warn' : ''}">${lastDay}일까지 ${won(curCum[lastDay - 1])} · 평소 같은 날보다 <b>${sMan(paceDiff)}원</b>. 평소 한 달 전체는 약 ${man(avgCum[30])}원.</p>` : ''}</section>
-    <section class="card"><h2>늘어난·줄어든 소비 <span class="muted small">월평균, 직전 같은 기간 대비</span></h2>${changesHtml(ch, r, p)}</section>
+    <section class="card"><h2>늘어난·줄어든 소비 <span class="muted small">월평균, ${cb?.half ? '기간 앞 절반 대비 뒤 절반' : '직전 같은 기간 대비'}</span></h2>${cb ? changesHtml(ch, cb.cur, cb.prev, cb.half) : changesHtml([], r, null)}</section>
   </div>
   <section class="card"><h2>${r.unit === 'm' ? '월별' : r.unit === 'q' ? '분기별' : '연도별'} 지출 · 고정비/변동비</h2>
     ${B.length ? comboChart({ labels: B.map((b) => b.label), bars: [{ name: '고정비', values: fixedV, color: '#8a6fb0' }, { name: '변동비', values: varV, color: '#c8553d' }], lines: [{ name: '지출 합계', values: B.map((b, i) => fixedV[i] + varV[i]), color: 'var(--ink2)', dash: true }], barAxis: 'left' }) : ''}

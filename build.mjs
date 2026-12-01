@@ -1,17 +1,18 @@
-// src → 저장소 맨 위(GitHub Pages 배포용): core·sqlite·broker·drive·app·views_asset·views_main·period·views_period.js + style.css를 index.html 하나로 합치고 PWA 파일을 복사한다.
+// src → 저장소 맨 위(GitHub Pages 배포용): core·sqlite·broker·history·drive·app·views_asset·views_main·period·views_period·views_history.js + style.css를 index.html 하나로 합치고 PWA 파일을 복사한다.
 import { readFile, writeFile, mkdir, copyFile } from 'node:fs/promises';
 
 const strip = (s) => s.replace(/^import .*$/gm, '').replace(/^export\s+/gm, '');
 const core = strip(await readFile('src/core.js', 'utf8'));
 const sqlite = strip(await readFile('src/sqlite.js', 'utf8'));
 const broker = strip(await readFile('src/broker.js', 'utf8'));
-const views = ['views_asset', 'views_main', 'period', 'views_period'].map((f) => readFile(`src/${f}.js`, 'utf8'));
+const history = strip(await readFile('src/history.js', 'utf8'));
+const views = ['views_asset', 'views_main', 'period', 'views_period', 'views_history'].map((f) => readFile(`src/${f}.js`, 'utf8'));
 const viewsJs = (await Promise.all(views)).join('\n');
 const drive = await readFile('src/drive.js', 'utf8');
 const app = await readFile('src/app.js', 'utf8');
 const css = await readFile('src/style.css', 'utf8');
 const tpl = await readFile('src/index.template.html', 'utf8');
-const html = tpl.replace('/*CSS*/', () => css).replace('/*JS*/', () => `${core}\n${sqlite}\n${broker}\n${drive}\n${app}\n${viewsJs}`);
+const html = tpl.replace('/*CSS*/', () => css).replace('/*JS*/', () => `${core}\n${sqlite}\n${broker}\n${history}\n${drive}\n${app}\n${viewsJs}`);
 const OUT = process.argv[2] || '.';
 await mkdir(OUT, { recursive: true });
 await writeFile(`${OUT}/index.html`, html);

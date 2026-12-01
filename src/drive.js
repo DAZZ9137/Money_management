@@ -105,11 +105,12 @@ const Drive = {
     const list = await this.search("mimeType='application/vnd.com.realbyteapps.moneymanager' or name contains 'mmbak' or name contains 'MMGP'", (f) => /\.mmbak$/i.test(f.name));
     return list[0] || null;
   },
-  async latestBanksalad() {
-    const list = await this.search("mimeType='application/zip' or mimeType='application/x-zip-compressed' or name contains '뱅크샐러드'",
+  /** (읽기 권한) 뱅샐 내보내기 ZIP 전체(최근 저장 순). 과거 연도 파일도 포함 */
+  async allBanksalad() {
+    return this.search("mimeType='application/zip' or mimeType='application/x-zip-compressed' or name contains '뱅크샐러드'",
       (f) => /\.zip$/i.test(f.name) && (/\d{4}-\d{2}-\d{2}.*\d{4}-\d{2}-\d{2}/.test(f.name) || f.name.includes('뱅크샐러드')));
-    return list[0] || null;
   },
+  async latestBanksalad() { return (await this.allBanksalad())[0] || null; },
   /** (읽기 권한) 증권사 거래내역 PDF: 셀프자산관리 폴더와 편한가계부 백업·뱅샐 ZIP이 있는 폴더의 PDF만 찾는다(드라이브 전체 PDF는 보지 않음) */
   async brokerPdfs() {
     const parents = new Set();
