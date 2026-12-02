@@ -1,4 +1,4 @@
-# 셀프자산관리 (v0.11.0 — 과거 월말 잔액 복원, 추정 순자산 추이, 기본 기간 '가계부 시작~지난달')
+# 셀프자산관리 (v0.11.1 — 과거 월말 잔액 복원, 추정 순자산 추이, 기본 기간 '가계부 시작~지난달')
 
 수입·지출은 **편한가계부**, 계좌 잔액·증권·대출은 **뱅크샐러드 내보내기**로 매달 한 번 넣어 순자산 흐름과 투자 성과를 보는 웹앱입니다.
 설치할 프로그램이 없으며, 브라우저(Chrome·Edge·Safari 최신판)에서 바로 열립니다.
@@ -81,10 +81,10 @@ node test/verify.mjs <엑셀 폴더> <monthly_cashflow.csv> <transactions.json> 
 ## GitHub Pages에 올리기
 
 1. GitHub에서 새 저장소를 만듭니다. 무료 계정에서 Pages를 쓰려면 **Public**이어야 합니다. 코드만 올라가고 개인 데이터는 올라가지 않습니다.
-2. `node build.mjs`를 실행하면 저장소 맨 위에 `index.html`, `manifest.webmanifest`, `sw.js`, `icon.svg`가 만들어집니다.
+2. `node build.mjs`를 실행하면 저장소 맨 위에 `index.html`, `manifest.webmanifest`, `sw.js`, `icon.svg`와 아이콘 PNG(`apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, `icon-maskable-512.png`)가 만들어집니다.
 3. 저장소 Settings → Pages → Branch를 `main` / `(root)`로 지정하고 저장합니다.
 4. 1~2분 뒤 `https://<GitHub 아이디>.github.io/<저장소 이름>/` 주소로 접속합니다.
-5. PC Chrome 주소창 오른쪽의 설치 아이콘을 누르면 앱처럼 설치됩니다. 폰에서는 "홈 화면에 추가".
+5. PC Chrome 주소창 오른쪽의 설치 아이콘을 누르면 앱처럼 설치됩니다. 폰에서는 "홈 화면에 추가". 아이폰은 SVG 아이콘을 쓰지 못해 `apple-touch-icon.png`(180px, 투명 없음)를 씁니다. 아이콘을 바꾼 뒤에는 홈 화면의 기존 아이콘을 지우고 다시 추가해야 새 그림이 보입니다.
 
 > **주의**: 가계부 엑셀, 백업 파일(`셀프자산관리_백업_*.json`), 구글 서비스 계정 키는 절대 저장소에 올리지 마세요. 저장소의 `.gitignore`가 이를 막도록 되어 있습니다.
 
@@ -104,7 +104,8 @@ src/views_history.js 추정 포함 순자산 추이·변화 분석, 계좌별 �
 src/vendor/        pdf.js (PDF 텍스트 추출, 빌드 시 vendor/로 복사)
 src/drive.js       구글 로그인(GIS)·드라이브 API
 src/style.css      화면 스타일 (PC/폰 반응형, 다크 모드)
-src/index.template.html, manifest.webmanifest, sw.js, icon.svg
+src/index.template.html, manifest.webmanifest, sw.js, icon.svg(기본 아이콘), icon-full.svg·icon-maskable.svg(아이폰·안드로이드용 원본), 아이콘 PNG 4개
+tools/make_icons.sh  아이콘 SVG → PNG 만들기 (아이폰 홈 화면·안드로이드 설치용)
 build.mjs          src → index.html 한 파일로 합치기 (node build.mjs)
 index.html 등      GitHub Pages가 그대로 내보내는 빌드 결과
 test/verify.mjs    기존 결과와 수치 대조

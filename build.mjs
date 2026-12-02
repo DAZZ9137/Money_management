@@ -16,7 +16,7 @@ const html = tpl.replace('/*CSS*/', () => css).replace('/*JS*/', () => `${core}\
 const OUT = process.argv[2] || '.';
 await mkdir(OUT, { recursive: true });
 await writeFile(`${OUT}/index.html`, html);
-for (const f of ['manifest.webmanifest', 'sw.js', 'icon.svg']) await copyFile(`src/${f}`, `${OUT}/${f}`);
+for (const f of ['manifest.webmanifest', 'sw.js', 'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png']) await copyFile(`src/${f}`, `${OUT}/${f}`);
 // PDF 읽기(pdf.js, Apache-2.0): 증권사 PDF를 가져올 때만 불러온다
 await mkdir(`${OUT}/vendor`, { recursive: true });
 for (const f of ['pdf.min.mjs', 'pdf.worker.min.mjs', 'pdfjs-LICENSE.txt']) await copyFile(`src/vendor/${f}`, `${OUT}/vendor/${f}`);
