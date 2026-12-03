@@ -13,7 +13,7 @@ def draw(pg, nodes):
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox'])
     pg = b.new_page(); pg.set_viewport_size({'width': 390, 'height': 800})
-    pg.on('pageerror', lambda e: errors.append(str(e))); pg.on('dialog', lambda d: d.accept())
+    pg.on('pageerror', lambda e: errors.append(str(e) + ' | ' + str(getattr(e, 'stack', ''))[:600])); pg.on('dialog', lambda d: d.accept())
     pg.goto(f'{BASE}/index.html'); pg.wait_for_selector('#setup')
     pg.select_option('select[name=owner]', 'DAZZ')
     pg.click('.secret-seg [data-t=pattern]'); pg.wait_for_selector('.pat-svg')
@@ -31,13 +31,13 @@ with sync_playwright() as p:
     draw(pg, [0, 2, 5])                                      # 0→2 사이 1이 자동 포함 = 0125 → 성공
     pg.wait_for_selector('.shell'); print('4) 건너뛴 점 자동 포함(0→2→5 = 0,1,2,5)으로 열림 OK')
     # 설정에서 PIN으로 변경
-    pg.click('[data-view=data]'); pg.wait_for_selector('#pin-change')
+    pg.click('[data-view=data]'); pg.click('[data-sub=app]'); pg.wait_for_selector('#pin-change')
     pg.click('#pin-change .secret-seg [data-t=pin]')
     pg.fill('#pin-change input[name=pin]', '2580'); pg.fill('#pin-change input[name=pin2]', '2580'); pg.click('#pin-change > button')
     pg.wait_for_selector('.toast.ok'); pg.click('#lock-btn'); pg.wait_for_selector('#unlock input[name=pin]')
     pg.fill('input[name=pin]', '2580'); pg.click('#unlock-go'); pg.wait_for_selector('.shell'); print('5) PIN으로 변경 후 PIN 열림 OK')
     # 다시 패턴으로 변경
-    pg.click('[data-view=data]'); pg.wait_for_selector('#pin-change')
+    pg.click('[data-view=data]'); pg.click('[data-sub=app]'); pg.wait_for_selector('#pin-change')
     pg.click('#pin-change .secret-seg [data-t=pattern]'); pg.wait_for_selector('#pin-change .pat-svg')
     draw(pg, [6, 7, 8, 5]); draw(pg, [6, 7, 8, 5]); pg.click('#pin-change > button'); pg.wait_for_selector('.toast.ok')
     pg.click('#lock-btn'); pg.wait_for_selector('.pat-svg'); draw(pg, [6, 7, 8, 5]); pg.wait_for_selector('.shell'); print('6) 패턴으로 재변경 후 열림 OK')

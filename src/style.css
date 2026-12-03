@@ -487,3 +487,32 @@ main { container-type: inline-size; }
 .lock-change { align-items: flex-start; }
 .ptr { position: fixed; top: calc(env(safe-area-inset-top) + 8px); left: 50%; transform: translate(-50%, -60px); z-index: 80; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; font-size: 12.5px; color: var(--ink2); box-shadow: 0 2px 8px #0002; pointer-events: none; }
 .ptr.go { color: var(--ink); font-weight: 600; }
+
+/* 옆 상세 창 */
+.drawer { position: fixed; inset: 0; z-index: 90; pointer-events: none; }
+.drawer-bg { position: absolute; inset: 0; background: #0006; opacity: 0; transition: opacity .2s; }
+.drawer-box { position: absolute; top: 0; right: 0; bottom: 0; width: min(560px, 94vw); background: var(--panel); border-left: 1px solid var(--line); box-shadow: -8px 0 28px #0003; transform: translateX(104%); transition: transform .22s ease; display: flex; flex-direction: column; }
+.drawer.open { pointer-events: auto; } .drawer.open .drawer-bg { opacity: 1; } .drawer.open .drawer-box { transform: none; }
+.drawer-box header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.drawer-box header h2 { margin: 0; font-size: 16px; }
+.drawer-body { overflow: auto; padding: 14px 16px calc(24px + env(safe-area-inset-bottom)); display: grid; gap: 12px; align-content: start; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.drawer-body .tbl { font-size: 12.5px; }
+.drawer-body .kpis { grid-template-columns: 1fr 1fr; }
+body.drawer-open { overflow: hidden; }
+@media (max-width: 860px) {
+  .drawer-box { top: auto; left: 0; right: 0; width: auto; height: 86vh; border-left: 0; border-top: 1px solid var(--line); border-radius: 16px 16px 0 0; transform: translateY(104%); }
+}
+button.why { border: 0; background: transparent; color: var(--c-accent); padding: 0 4px; font-size: 12px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+button.link.more { font-size: 12.5px; }
+.basis { margin: 4px 0 8px; }
+[data-detail][role=button] { cursor: pointer; } tr[data-detail]:hover, .hbar[data-detail]:hover, .clk:hover { background: var(--sel); }
+.why-body h3 { margin: 12px 0 4px; font-size: 13.5px; } .why-body dt { font-weight: 600; margin-top: 8px; } .why-body dd { margin: 2px 0 0; color: var(--ink2); }
+.why-body p, .why-body li { font-size: 13.5px; }
+.subtabs-2 { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 12px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip-card { display: grid; gap: 2px; text-align: left; padding: 10px 12px; min-width: 130px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); cursor: pointer; }
+.chip-card .cc-t { font-size: 12px; color: var(--ink2); } .chip-card .cc-v { font-size: 16px; font-weight: 700; } .chip-card .cc-s { font-size: 12px; }
+.chip-card:hover { background: var(--sel); }
+.sec-title { margin: 22px 0 8px; font-size: 15px; color: var(--ink2); border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+
+h3.mini { margin: 10px 0 6px; font-size: 13px; color: var(--ink2); font-weight: 600; }

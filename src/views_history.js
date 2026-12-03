@@ -30,14 +30,12 @@ function historyPoints(r, H) {
 /** 자산 화면 맨 위 안내: 스냅샷 기준월 바로잡음, 복원 범위, 복원하지 못한 이유 */
 function historyNoteHtml(H) {
   const st = S.store, R = H.restore, out = [];
-  if (H.fixed.length) {
-    out.push(`<p class="note warn small">기준월이 내보낸 날과 다른 스냅샷 ${H.fixed.length}개(${H.fixed.map((f) => `${ymFull(f.label)} → ${ymFull(f.month)}`).join(', ')})를 <b>내보낸 달</b>로 바로잡아 표시합니다. 뱅샐 잔액은 고른 기간과 상관없이 내보낸 날의 값 하나뿐이라, 과거 연도 파일의 잔액도 지금 잔액입니다.</p>`);
-  }
+  if (H.fixed.length) out.push(`<p class="note warn small">기준월이 다른 실제 잔액 ${H.fixed.length}개를 <b>내보낸 달</b>로 바로잡아 표시합니다. ${whyBtn('snapshot', '왜 바로잡나요?')}</p>`);
   if (R.ok) {
-    out.push(`<p class="note small"><b>${ymFull(R.from)} ~ ${ymFull(R.to)}</b>은 뱅샐 가계부 내역으로 거꾸로 계산한 <b>추정값</b>입니다(은행·현금성·예적금은 내역 역산, 주식은 넣은 원금, 부동산은 매입가·보증금 기준). 실제 스냅샷은 ${H.snaps.map((s) => ymFull(s.month)).join(', ')}입니다.${R.notes.length ? ` <span class="warn">${esc(R.notes.join(' '))}</span>` : ''}${R.negatives.length ? ` <span class="warn">복원 잔액이 음수가 되는 계좌가 ${R.negatives.length}개 있어 내역이 일부 빠졌을 수 있습니다(추이 카드의 '추정 방식과 검증' 참고).</span>` : ''}</p>`);
+    out.push(`<p class="note small"><b>${ymFull(R.from)} ~ ${ymFull(R.to)}</b>은 가계부로 거꾸로 계산한 <b>추정값</b>이고, 실제 잔액은 ${H.snaps.map((s) => ymFull(s.month)).join('·')}입니다. ${whyBtn('estimate', '추정값이란?')}${R.negatives.length ? ` <span class="warn">잔액이 음수가 되는 계좌 ${R.negatives.length}개 → 내역이 일부 빠졌을 수 있습니다.</span>` : ''}</p>`);
   } else if (st.snapshots.length) {
-    const why = !st.bsLedger.length ? '뱅샐 가계부 내역이 아직 없습니다. 내역이 들어 있는 뱅샐 ZIP(연도별 파일)을 넣으면 과거 월말 잔액을 복원합니다.' : R.stop;
-    out.push(`<p class="note small">자산 추이는 지금 뱅샐 스냅샷이 있는 달(${H.snaps.map((s) => ymFull(s.month)).join(', ')})만 표시합니다. 뱅샐 잔액은 내보낸 날 기준 값 하나라 과거 달은 가계부 내역으로 거꾸로 계산해야 합니다. <span class="warn">${esc(why)}</span></p>`);
+    const why = !st.bsLedger.length ? '가계부 내역이 있는 뱅샐 ZIP(연도별 파일)을 넣으면 과거 달도 계산합니다.' : R.stop;
+    out.push(`<p class="note small">지금은 실제 잔액이 있는 달(${H.snaps.map((s) => ymFull(s.month)).join('·')})만 표시합니다. <span class="warn">${esc(why)}</span> ${whyBtn('estimate', '추정값이란?')}</p>`);
   }
   return out.join('');
 }

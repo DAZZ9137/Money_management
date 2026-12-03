@@ -8,7 +8,7 @@ const broker = strip(await readFile('src/broker.js', 'utf8'));
 const history = strip(await readFile('src/history.js', 'utf8'));
 const views = ['views_asset', 'views_main', 'period', 'views_period', 'views_history'].map((f) => readFile(`src/${f}.js`, 'utf8'));
 const viewsJs = (await Promise.all(views)).join('\n');
-const drive = (await readFile('src/drive.js', 'utf8')) + '\n' + (await readFile('src/secret.js', 'utf8'));
+const drive = (await readFile('src/drive.js', 'utf8')) + '\n' + (await readFile('src/secret.js', 'utf8')) + '\n' + (await readFile('src/detail.js', 'utf8'));
 const app = await readFile('src/app.js', 'utf8');
 const css = await readFile('src/style.css', 'utf8');
 const tpl = await readFile('src/index.template.html', 'utf8');

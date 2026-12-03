@@ -1,6 +1,6 @@
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.12.0';
+const APP_VERSION = '0.13.0';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><g transform="translate(256 256) scale(0.928) translate(-262.5 -296.5)"><rect x="104" y="250" width="80" height="96" rx="18" fill="#f6f5f2" opacity=".55"/><rect x="212" y="176" width="80" height="170" rx="18" fill="#f6f5f2" opacity=".8"/><rect x="320" y="96" width="80" height="250" rx="18" fill="#f6f5f2" opacity="1"/><g transform="rotate(-6 256 384)"><rect x="100.0" y="320.0" width="336" height="164" rx="21.3" fill="#c9962e"/><rect x="88.0" y="302.0" width="336" height="164" rx="21.3" fill="#f2c14e"/><rect x="101.0" y="315.0" width="310" height="138" rx="12.8" fill="none" stroke="#1f4d3a" stroke-opacity=".3" stroke-width="6"/><circle cx="256" cy="384" r="50.8" fill="#1f4d3a"/><g fill="none" stroke="#f2c14e" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="8.1" d="M234.2 364.7 L245.1 403.3 L256.0 372.8 L266.9 403.3 L277.8 364.7"/><path stroke-width="5.0" d="M227.3 379.0 H284.7 M227.3 389.0 H284.7"/></g><circle cx="135.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/><circle cx="377.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/></g></g></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -260,7 +260,7 @@ function bindSyncLine() {
   const b = $('#sync-btn');
   if (!b) return;
   b.onclick = () => {
-    if (['conflict', 'choose', 'needpin'].includes(Sync.state) || !Sync.connected()) { S.view = 'data'; return renderApp(); }
+    if (['conflict', 'choose', 'needpin'].includes(Sync.state) || !Sync.connected()) { S.view = 'data'; (S.ui.sub ||= {}).data = 'import'; return renderApp(); }
     syncNow();
   };
 }
@@ -293,6 +293,7 @@ async function loadUsers() {
 }
 
 function lock() {
+  if (typeof closeDetail === 'function') closeDetail();
   S.key = null; S.store = null; S.profile = null; S.pendingImport = null; S.pendingBs = null; S.pendingVal = null;
   Drive.forget(); Sync.state = 'off'; Sync.remote = null; S.lockMode = 'unlock';
   renderLock();
@@ -393,7 +394,7 @@ function renderLock() {
       Drive.useUser(id, null);
       await DB.set(kP(), S.profile);
       await persist();
-      S.lockMode = 'unlock'; S.view = 'data';
+      S.lockMode = 'unlock'; S.view = 'data'; (S.ui.sub ||= {}).data = 'import';
       renderApp();
       toast(`${owner} 사용자를 만들었습니다. 엑셀을 불러오거나 백업·드라이브에서 가져오세요.`, 'ok');
     };
@@ -481,11 +482,11 @@ function barChart({ labels, series, height = 240, onClick, compact = false }) {
   const legend = series.length > 1 ? `<div class="legend">${series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join('')}</div>` : '';
   return `${legend}<svg viewBox="0 0 ${W} ${H}" class="chart" role="img">${g}</svg>`;
 }
-function hbars(items, { active, total } = {}) {
+function hbars(items, { active, total, detail } = {}) {
   const max = Math.max(1, ...items.map((i) => i.amount));
   const sum = total ?? items.reduce((s, i) => s + i.amount, 0);
   return `<div class="hbars">${items.map((it) => `
-    <button class="hbar ${active === it.name ? 'active' : ''}" data-name="${esc(it.name)}">
+    <button class="hbar ${active === it.name ? 'active' : ''}" data-name="${esc(it.name)}"${detail ? ` data-detail="${esc(detail)}|${esc(it.name)}"` : ''}>
       <span class="hb-name">${esc(it.name)}</span>
       <span class="hb-track"><span class="hb-fill" style="width:${(it.amount / max) * 100}%"></span></span>
       <span class="hb-val">${won(it.amount)}</span>
@@ -495,11 +496,12 @@ function hbars(items, { active, total } = {}) {
 
 // ───────── 앱 셸 ─────────
 function renderApp() {
+  if (!S.store) return renderLock(); // 잠긴 뒤 늦게 끝난 동기화 등이 화면을 그리지 않도록
   document.body.classList.remove('locked');
   const st = S.store;
   if (ALIAS[S.view]) { const a = ALIAS[S.view]; S.view = a[0]; if (a[1]) (S.ui.sub ||= {})[a[0]] = a[1]; }
   if (!TABS.some((t) => t.k === S.view)) S.view = 'home';
-  if (!st.transactions.length && !st.snapshots.length && !(st.broker.rows.length && S.view === 'invest')) S.view = 'data';
+  if (!st.transactions.length && !st.snapshots.length && !(st.broker.rows.length && S.view === 'invest')) { if (S.view !== 'data') (S.ui.sub ||= {}).data = 'import'; S.view = 'data'; }
   if (!st.transactions.length && !st.snapshots.length && S.view === 'invest') (S.ui.sub ||= {}).invest = 'broker';
   const months = [...new Set(st.transactions.map((t) => t.month))].sort();
   if (!S.ui.month || !months.includes(S.ui.month)) S.ui.month = months.at(-1) || null;
@@ -552,7 +554,7 @@ function noValuations(main, title) {
   <section class="card"><h2>자산현황(평가액) 데이터가 없습니다</h2>
   <p class="muted">구글시트 <b>자산현황</b>을 <b>파일 → 다운로드 → Microsoft Excel(.xlsx)</b>로 받은 뒤, 설정 화면의 <b>자산현황 시트 불러오기</b>에 올리세요. A=구분, B=계좌, C=기준원금, D열부터 평가일인 형식을 읽습니다.</p>
   <button class="primary" id="go-data">설정으로 가기</button></section>`;
-  $('#go-data').onclick = () => { S.view = 'data'; renderApp(); };
+  $('#go-data').onclick = () => { S.view = 'data'; (S.ui.sub ||= {}).data = 'import'; renderApp(); };
 }
 function signedBars(items, { invert = false } = {}) {
   const max = Math.max(1, ...items.map((i) => Math.abs(i.value || 0)));
@@ -630,7 +632,7 @@ function viewInvestSheet(main, months) {
   if (!st.valuations.length) {
     main.innerHTML = `<header class="page-head"><h1>투자</h1></header>
     <section class="card"><h2>원금 대비 평가액·수익률</h2><p class="muted">자산현황(평가액) 시트를 불러오면 계좌별 원금, 평가액, 수익률이 계산됩니다.</p><button id="go-data2">설정으로 가기</button></section>${flowHtml}`;
-    $('#go-data2').onclick = () => { S.view = 'data'; renderApp(); };
+    $('#go-data2').onclick = () => { S.view = 'data'; (S.ui.sub ||= {}).data = 'import'; renderApp(); };
   } else {
     const perf = performance(st.valuations, st.transactions);
     const dates = [...new Set(perf.rows.map((r) => r.date))].sort();
@@ -718,7 +720,7 @@ async function ingest(items) {
   const st = S.store;
   const txFiles = [];
   const pdfs = items.filter((it) => /\.pdf$/i.test(it.name) || new TextDecoder('latin1').decode(new Uint8Array(it.buffer).subarray(0, 5)) === '%PDF-');
-  if (pdfs.length) { await ingestPdfs(pdfs); items = items.filter((it) => !pdfs.includes(it)); if (!items.length) { S.view = 'data'; renderApp(); $('#ingest')?.scrollIntoView({ block: 'start' }); return; } }
+  if (pdfs.length) { await ingestPdfs(pdfs); items = items.filter((it) => !pdfs.includes(it)); if (!items.length) { S.view = 'data'; (S.ui.sub ||= {}).data = 'import'; renderApp(); $('#ingest')?.scrollIntoView({ block: 'start' }); return; } }
   for (const it of items) {
     const u8 = new Uint8Array(it.buffer);
     const base = { name: it.name, lastModified: it.lastModified, origin: it.origin || '내 컴퓨터', driveKey: it.driveKey, driveMeta: it.driveMeta };
@@ -749,7 +751,7 @@ async function ingest(items) {
     const okFiles = txFiles.filter((f) => f.ok);
     S.pendingImport = { files: txFiles, plan: okFiles.length ? planImport(st.transactions, okFiles) : null };
   }
-  S.view = 'data';
+  S.view = 'data'; (S.ui.sub ||= {}).data = 'import';
   renderApp();
   $('#ingest')?.scrollIntoView({ block: 'start' });
 }
@@ -1174,11 +1176,12 @@ function viewData(main) {
   const st = S.store;
   const dc = dataCheck(st.transactions);
   const p = S.pendingImport;
-  main.innerHTML = `
-  <header class="page-head"><h1>데이터·설정</h1></header>
+  const D = tabShell(main, 'data', '설정', [['import', '데이터 가져오기'], ['manage', '데이터 관리'], ['app', '앱 설정']],
+    '데이터 가져오기 = 파일·드라이브에서 넣기 · 데이터 관리 = 보정·점검·백업·분석 기준 · 앱 설정 = 잠금·화면·초기화');
+  const pn = (k, h) => `<div class="setpane ${D.cur === k ? '' : 'hidden'}">${h}</div>`;
+  D.el.innerHTML = pn('import', `
   ${driveCard()}
   ${ingestCard()}
-  ${st.snapshots.length ? accountsCard(snapSummaries().at(-1).sum) : ''}
   <section class="card ${Sync.viewOnly() ? 'hidden' : ''}">
     <h2>자산현황(평가액) 시트 불러오기 <span class="muted small">과거 기록용 · 선택</span></h2>
     <p class="muted">구글시트 자산현황을 <b>파일 → 다운로드 → Microsoft Excel(.xlsx)</b>로 받아 올리세요. A=구분, B=계좌, C=기준원금, D열부터 평가일인 탭(예: 평가액)을 읽습니다. 같은 평가일은 새 값으로 바뀝니다.</p>
@@ -1188,6 +1191,8 @@ function viewData(main) {
       <div class="row"><button class="primary" id="val-ok">저장</button><button class="ghost" id="val-cancel">취소</button></div>` : `<p class="neg">${esc(S.pendingVal.error)} 다른 탭을 골라 보세요.</p>`) : ''}
     ${st.valuations.length ? `<p class="muted small">보관 중: 평가일 ${esc([...new Set(st.valuations.map((v) => v.date))].sort().join(', '))} · ${st.valuations.length}행</p>` : ''}
   </section>
+`) + pn('manage', `
+  ${st.snapshots.length ? accountsCard(snapSummaries().at(-1).sum) : ''}
   <div class="grid2">
     <section class="card">
       <h2>데이터 점검</h2>
@@ -1205,29 +1210,34 @@ function viewData(main) {
       ${st.imports.length ? `<table class="tbl"><thead><tr><th>일시</th><th>파일</th><th>월</th><th class="r">거래</th></tr></thead><tbody>${[...st.imports].reverse().slice(0, 20).map((r) => `<tr><td class="nowrap">${new Date(r.at).toLocaleString('ko-KR')}</td><td title="${esc(r.files.join('\n'))}">${esc(r.files.length > 1 ? `${r.files[0]} 외 ${r.files.length - 1}개` : r.files[0] || '')}</td><td class="nowrap">${esc(r.months.length > 1 ? `${r.months[0]} ~ ${r.months.at(-1)}` : r.months[0] || '')}</td><td class="r">${r.count}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">아직 없습니다.</p>'}
     </section>
     <section class="card">
-      <h2>백업</h2>
+      <h2>백업·복원</h2>
       <p class="muted">백업 파일은 지금 PIN으로 암호화됩니다. 복원할 때 백업한 시점의 PIN이 필요합니다.</p>
       <div class="row"><button id="bk-out">백업 파일 내려받기</button><label class="btn">백업 파일로 복원<input type="file" id="bk-in" accept=".json" hidden></label></div>
       <form id="bk-pin" class="hidden inline-form"><div id="sec-host-bk"></div><button class="primary">복원</button></form>
-      <h2 class="mt">화면 테마 <span class="muted small">이 기기에만 적용</span></h2>
-      <div class="seg theme-seg" id="theme-seg">${Object.entries(THEMES).map(([k, [ic, l]]) => `<button type="button" data-th="${k}" class="${getTheme() === k ? 'on' : ''}">${ic} ${l}</button>`).join('')}</div>
-      <h2 class="mt">분석 기준 문구</h2>
+      <h2 class="mt">분석 기준 문구 <span class="muted small">저축·투자 이체를 알아보는 단어</span></h2>
       <form id="kw-form" class="kw">
         <label>저축·투자 계좌 (이체 목적지에 이 문구가 있으면 저축 납입으로 봄)<input name="sv" value="${esc(st.settings.savingsKeywords.join(', '))}"></label>
         <label>투자 이체 (계좌·분류·내용에 이 문구가 있으면 투자 흐름에 표시)<input name="iv" value="${esc(st.settings.investKeywords.join(', '))}"></label>
         <button>저장</button>
       </form>
+      <h2 class="mt">거래 내역 초기화</h2>
+      <div class="row"><button class="danger" id="wipe-tx">거래 내역만 모두 지우기</button></div>
+    </section>
+  </div>`) + pn('app', `
+  <section class="card">
+      <h2>화면 테마 <span class="muted small">이 기기에만 적용</span></h2>
+      <div class="seg theme-seg" id="theme-seg">${Object.entries(THEMES).map(([k, [ic, l]]) => `<button type="button" data-th="${k}" class="${getTheme() === k ? 'on' : ''}">${ic} ${l}</button>`).join('')}</div>
       <h2 class="mt">잠금 방식 <span class="muted small">지금: ${curLock() === 'pattern' ? '패턴' : 'PIN'}</span></h2>
       <form id="pin-change" class="inline-form lock-change">
         <div id="sec-host-change"></div>
         <button>변경</button>
       </form>
       <p class="muted small">PIN과 패턴 중 골라 쓸 수 있습니다. 바꾸면 데이터를 새 비밀로 다시 암호화합니다. 패턴(3×3)은 PIN 8자리보다 경우의 수가 적어 보안이 약합니다.</p>
-      <h2 class="mt">초기화</h2>
-      <div class="row"><button class="danger" id="wipe-tx">거래 내역만 모두 지우기</button><button class="danger" id="wipe-all">이 기기에서 ${esc(st.meta.owner)} 데이터 삭제</button></div>
+      <h2 class="mt">이 기기의 데이터 삭제</h2>
+      <p class="muted small">이 기기에 저장된 ${esc(st.meta.owner)} 데이터와 잠금 설정을 지웁니다. 구글드라이브 파일과 다른 사용자는 그대로입니다.</p>
+      <div class="row"><button class="danger" id="wipe-all">이 기기에서 ${esc(st.meta.owner)} 데이터 삭제</button></div>
       <p class="muted small">앱 버전 ${APP_VERSION} · 사용자 ${esc(st.meta.owner)} · 저장 ${st.meta.saveCount}회</p>
-    </section>
-  </div>`;
+    </section>`);
 
   bindDriveCard();
   bindAccountsCard();

@@ -34,7 +34,7 @@ function lineChart({ labels, series, height = 220, money = true, compact = false
   const legend = series.length > 1 ? `<div class="legend">${series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join('')}</div>` : '';
   return `${legend}<svg viewBox="0 0 ${W} ${H}" class="chart" role="img">${g}</svg>`;
 }
-function donut(items, { center = '', sub = '' } = {}) {
+function donut(items, { center = '', sub = '', detail = '' } = {}) {
   const total = items.reduce((s, i) => s + Math.max(0, i.value), 0) || 1;
   const R = 70, C = 2 * Math.PI * R;
   let acc = 0, arcs = '';
@@ -45,7 +45,7 @@ function donut(items, { center = '', sub = '' } = {}) {
     arcs += `<circle r="${R}" cx="90" cy="90" fill="none" stroke="${it.color}" stroke-width="26" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-acc}" transform="rotate(-90 90 90)"><title>${esc(it.name)} ${won(v)} (${pct((v / total) * 100)})</title></circle>`;
     acc += len;
   }
-  const legend = items.filter((i) => i.value > 0).map((i) => `<li><i style="background:${i.color}"></i><span class="dl-name">${esc(i.name)}</span><span class="dl-val">${man(i.value)}</span><span class="dl-pct">${pct((i.value / total) * 100)}</span></li>`).join('');
+  const legend = items.filter((i) => i.value > 0).map((i) => `<li ${detail ? dAttr(`${detail}|${i.key || i.name}`) : ''}><i style="background:${i.color}"></i><span class="dl-name">${esc(i.name)}</span><span class="dl-val">${man(i.value)}</span><span class="dl-pct">${pct((i.value / total) * 100)}</span></li>`).join('');
   return `<div class="donut"><svg viewBox="0 0 180 180" class="donut-svg">${arcs}<text x="90" y="86" text-anchor="middle" class="d-center">${esc(center)}</text><text x="90" y="106" text-anchor="middle" class="d-sub">${esc(sub)}</text></svg><ul class="dlegend">${legend}</ul></div>`;
 }
 function stackBars(labels, rows, groups) {
@@ -82,7 +82,7 @@ function noSnapshot(main, title, extra = '') {
   <section class="card"><h2>뱅크샐러드 데이터가 아직 없습니다</h2>
   <p class="muted">뱅크샐러드 앱 <b>설정 → 데이터 내보내기 → 파일로 받기</b>로 받은 ZIP을 <b>설정 → 데이터 넣기</b>에 올리면 계좌 잔액, 증권 종목, 대출이 자동으로 정리됩니다. 매달 같은 시점(월말이나 다음 달 초)에 한 번씩 올리면 순자산 추이가 쌓입니다.</p>
   <div class="row"><button class="primary" id="go-data">데이터 넣기로 가기</button>${S.store.valuations.length ? '<button id="go-sheet">자산현황 시트 기록 보기</button>' : ''}</div></section>${extra}`;
-  $('#go-data').onclick = () => { S.view = 'data'; renderApp(); };
+  $('#go-data').onclick = () => go('data', 'import');
   if ($('#go-sheet')) $('#go-sheet').onclick = () => { S.ui.assetMode = 'sheet'; renderApp(); };
 }
 function snapSelect(id, list) {
@@ -133,7 +133,7 @@ function viewAsset(main, months, opts = {}) {
   ${scopeBar()}
   ${periodBar(r, { what: '자산 추이·변화 분석' })}
   ${historyNoteHtml(H)}
-  <p class="muted small">아래 요약 숫자의 기준 시점 <b>${monthLabel(sum.month)}</b> 스냅샷(뱅샐 추출 ${esc(fmtDateTime(snap.exportedAt))}) · 지분·제외 보정 반영${snap.source ? ` · ${esc(snap.source)}` : ''}${!w.end ? ` · <span class="warn">선택 기간 안에 실제 스냅샷이 없어 가장 최근 스냅샷으로 표시(추이는 추정값)</span>` : r.to && sum.month < r.to ? ` · 기간 끝(${ymFull(r.to)})과 가장 가까운 앞선 스냅샷` : ''}</p>
+  <p class="muted small basis">요약 숫자는 <b>${monthLabel(sum.month)}</b> 실제 잔액 기준(지분·제외 보정 반영)${!w.end ? ' · <span class="warn">선택 기간 안에 실제값이 없어 가장 최근 값을 보여 줍니다</span>' : ''} ${whyBtn('basis', '숫자 기준 설명')}</p>
   <section class="kpis">
     <div class="kpi hero"><div class="k-label">${sum.scoped ? `순자산 · ${esc(scopeLabel())}` : '순자산'}</div><div class="k-val">${man(sum.net)}원</div>${prev ? `<span class="delta ${sum.net >= prev.net ? 'good' : 'bad'}">${ym(prev.month)} 대비 ${sMan(sum.net - prev.net)} (${sPct(prev.net ? ((sum.net - prev.net) / Math.abs(prev.net)) * 100 : null)})</span>` : hDelta ? `<span class="delta ${hDelta.d >= 0 ? 'good' : 'bad'}">${ym(hDelta.from)} 대비 ${sMan(hDelta.d)} · 원가 기준(추정 포함)</span>` : '<span class="delta">기간 안 비교 시점 없음</span>'}${sum.scoped ? `<span class="delta">전체 순자산 ${man(sum.fullNet)}</span>` : ''}</div>
     <div class="kpi"><div class="k-label">${sum.scoped ? '범위 자산' : '총자산'}</div><div class="k-val">${man(sum.assets)}원</div><span class="delta">금융자산 ${man(finTotal)} · 실물 ${man(sum.groups.부동산 + sum.groups['차량·동산'])}</span></div>
@@ -142,8 +142,8 @@ function viewAsset(main, months, opts = {}) {
   </section>
   ${home ? homeCards(snap, sum) : ''}
   <div class="grid2">
-    <section class="card"><h2>자산 구성 <span class="muted small">${esc(scopeLabel())}</span></h2>${donut(shownGroups.map((g) => ({ name: g, value: sum.groups[g], color: GROUP_COLOR[g] })), { center: man(sum.assets), sub: sum.scoped ? '범위 자산' : '총자산' })}</section>
-    <section class="card"><h2>금융자산 구성 <span class="muted small">부동산·차량 제외</span></h2>${donut(finGroups.map((g) => ({ name: g === '투자' ? '투자(주식·예수금)' : g, value: sum.groups[g], color: GROUP_COLOR[g] })), { center: man(finTotal), sub: '금융자산' })}</section>
+    <section class="card"><h2>자산 구성 <span class="muted small">${esc(scopeLabel())} · 항목을 누르면 계좌 목록</span></h2>${donut(shownGroups.map((g) => ({ name: g, value: sum.groups[g], color: GROUP_COLOR[g] })), { center: man(sum.assets), sub: sum.scoped ? '범위 자산' : '총자산', detail: 'grp' })}</section>
+    <section class="card"><h2>금융자산 구성 <span class="muted small">부동산·차량 제외</span></h2>${donut(finGroups.map((g) => ({ name: g === '투자' ? '투자(주식·예수금)' : g, key: g, value: sum.groups[g], color: GROUP_COLOR[g] })), { center: man(finTotal), sub: '금융자산', detail: 'grp' })}</section>
   </div>
   ${trend}
   ${change}
@@ -233,7 +233,7 @@ function bindAccountsCard() {
 function viewInvest(main, months) {
   if (S.ui.assetMode === 'sheet' && S.store.valuations.length) { viewInvestSheet(main, months); $('#main .page-head').insertAdjacentHTML('beforeend', modeTabs()); bindModeTabs(); return; }
   const list = snapSummaries();
-  if (!list.length) { noSnapshot(main, '투자', investFlowHtml(months)); bindInvestFlow(months); return; }
+  if (!list.length) { noSnapshot(main, '투자'); return; }
   const sel = snapSelect('snap-i', list);
   const idx = list.findIndex((x) => x.sum.month === S.ui.snapMonth);
   const { snap, sum } = list[idx];
@@ -264,25 +264,20 @@ function viewInvest(main, months) {
   <div class="grid2">
     <section class="card"><h2>증권사별 비중</h2>${donut(brokers.map((b, i) => ({ name: b.name, value: b.value, color: PALETTE[i % PALETTE.length] })), { center: man(sum.invest.value), sub: '평가금액' })}</section>
     <section class="card"><h2>증권사별 수익률</h2>${signedBars(brokers.map((b) => ({ name: `${b.name} (${b.count})`, value: b.pct })))}
-      <table class="tbl num mt"><thead><tr><th>증권사</th><th>원금</th><th>평가</th><th>손익</th></tr></thead><tbody>${brokers.map((b) => `<tr><td>${esc(b.name)}</td><td>${man(b.principal)}</td><td>${man(b.value)}</td><td class="${b.gain < 0 ? 'neg' : ''}">${signMan(b.gain)}</td></tr>`).join('')}</tbody></table></section>
+      <table class="tbl num mt"><thead><tr><th>증권사</th><th>원금</th><th>평가</th><th>손익</th></tr></thead><tbody>${brokers.map((b) => `<tr ${dAttr(`inv-broker|${b.name}`)}><td>${esc(b.name)}</td><td>${man(b.principal)}</td><td>${man(b.value)}</td><td class="${b.gain < 0 ? 'neg' : ''}">${signMan(b.gain)}</td></tr>`).join('')}</tbody></table></section>
   </div>
   <div class="grid2">
-    <section class="card"><h2>보유 비중 상위 10종목 <span class="muted small">여러 계좌 합산</span></h2>${hbars(top.map((t) => ({ name: t.name, amount: t.value })), { total: totalV })}</section>
+    <section class="card"><h2>보유 비중 상위 10종목 <span class="muted small">여러 계좌 합산</span></h2>${hbars(top.map((t) => ({ name: t.name, amount: t.value })), { total: totalV, detail: 'inv-stock' })}</section>
     <section class="card"><h2>수익률 분포</h2>
       <div class="hist">${buckets.map((b) => `<div class="h-row"><span class="h-lab">${b.name}</span><span class="h-track"><span class="h-fill ${b.neg ? 'neg' : 'pos'}" style="width:${(b.n / bmax) * 100}%"></span></span><span class="h-n">${b.n}종목</span><span class="h-v">${man(b.v)}</span></div>`).join('')}</div>
       ${multi.length ? `<h3 class="mt">여러 계좌에 나눠 보유한 종목</h3><table class="tbl num"><thead><tr><th>종목</th><th>계좌 수</th><th>평가</th><th>수익률</th></tr></thead><tbody>${multi.map((m) => `<tr><td>${esc(m.name)}</td><td>${m.count}</td><td>${man(m.value)}</td><td class="${m.pct < 0 ? 'neg' : ''}">${signPct(m.pct)}</td></tr>`).join('')}</tbody></table>` : ''}
     </section>
   </div>
   ${holdingsTableHtml(H, totalV)}
-  <h2 class="sec-title">기간별 투자 흐름</h2>
-  ${investPeriodHtml()}
-  ${investFlowHtml(months)}`;
+  <p class="muted small">기간별 흐름(순입금·투자손익·추이)은 '요약' 탭에 있습니다.</p>`;
   $('#snap-i').onchange = (e) => { S.ui.snapMonth = e.target.value; renderApp(); };
   bindHoldings();
-  const isc = $('#inv-scope');
-  if (isc) isc.onclick = (e) => { const b = e.target.closest('[data-sc]'); if (b) { S.ui.invScope = b.dataset.sc; renderApp(); } };
   bindModeTabs();
-  bindInvestFlow(months);
 }
 function investFlowHtml(months) {
   if (!months.length) return '';
@@ -428,7 +423,7 @@ function viewReview(main) {
     <section class="card"><h2>뱅크샐러드 가계부 내역이 없습니다</h2>
     <p class="muted">뱅샐 내보내기 파일(ZIP)을 <b>설정 → 데이터 넣기</b>에 다시 넣으면 '가계부 내역' 시트를 읽어, 뱅샐 앱에서 고쳐야 할 분류를 우선순위대로 알려 드립니다. (v0.5.1 이전에 넣은 파일은 가계부 내역을 저장하지 않았습니다.)</p>
     <button class="primary" id="go-data">데이터 넣기로 가기</button></section>`;
-    $('#go-data').onclick = () => { S.view = 'data'; renderApp(); };
+    $('#go-data').onclick = () => go('data', 'import');
     return;
   }
   const mode = S.ui.rvMode || 'todo';

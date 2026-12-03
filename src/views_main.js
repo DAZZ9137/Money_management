@@ -13,6 +13,7 @@ const TABS = [
 // 예전 화면 이름 → 새 메뉴·하위 탭
 const ALIAS = { asset: ['home'], spend: ['cash', 'spend'], tx: ['cash', 'tx'], review: ['check', 'review'], outlook: ['check', 'issues'] };
 function go(view, sub) {
+  if (view === 'data' && !sub) sub = 'import';
   const a = ALIAS[view];
   if (a) { view = a[0]; sub = sub || a[1]; }
   S.view = view;
@@ -157,10 +158,12 @@ function cashAccounts(el) {
 
 // ───────── 투자 ─────────
 function viewInvestTab(main, months) {
-  const { cur, el } = tabShell(main, 'invest', '투자', [['now', '현황'], ['broker', '증권사 실적'], ['trend', '추이·성과'], ['market', '시장 지표']]);
+  const { cur, el } = tabShell(main, 'invest', '투자', [['sum', '요약'], ['hold', '보유·구성'], ['perf', '성과 지표'], ['broker', '증권사 실적'], ['market', '시장 지표']],
+    '요약 = 고른 기간의 흐름 · 보유·구성 = 지금 가진 종목 · 성과 지표 = 수익률·점검 · 증권사 실적 = 거래내역 PDF 기준');
   if (cur === 'broker') viewBroker(el);
-  else if (cur === 'now') { viewInvest(el, months); el.insertAdjacentHTML('beforeend', `${linkRow('stockKR', '국내')}${linkRow('stockUS', '해외')}${linkRow('coin', '코인')}`); }
-  else if (cur === 'trend') investTrend(el);
+  else if (cur === 'sum') viewInvestSummary(el, months);
+  else if (cur === 'hold') { viewInvest(el, months); el.insertAdjacentHTML('beforeend', `${linkRow('stockKR', '국내')}${linkRow('stockUS', '해외')}${linkRow('coin', '코인')}`); }
+  else if (cur === 'perf') investTrend(el);
   else {
     el.innerHTML = `${marketCards(['국내', '해외', '환율·원자재'])}
     <details class="card"><summary>실시간 위젯 (TradingView · 해외·코인·환율)</summary>${marketCard(['미국', '코인', '환율', '원자재'], '실시간 시세 위젯', 560)}</details>
@@ -233,10 +236,9 @@ function investTrend(el) {
     <div class="kpi"><div class="k-label">원금 대비</div><div class="k-val ${ret(lastP) < 0 ? 'neg' : 'pos'}">${signPct(ret(lastP), 2)}</div><span class="delta">${lastP?.principal ? `${signMan(lastP.value - lastP.principal)}원` : ''}</span></div>
     <div class="kpi"><div class="k-label">${style === 'long' ? '최고점 대비 최대 하락' : '수익 종목 비율'}</div><div class="k-val">${style === 'long' ? (withRet.length > 1 ? pct(mdd) : '-') : H.length ? pct((win.length / H.length) * 100) : '-'}</div><span class="delta">${style === 'long' ? `상승한 시점 ${ups}/${Math.max(0, ser.length - 1)}` : `손익비 ${avgL ? (avgW / Math.abs(avgL)).toFixed(2) : '-'}`}</span></div>
   </section>
-  <section class="card"><h2>${style === 'long' ? '얼마나 우상향하고 있나' : '투자 평가액·원금 흐름'}</h2>
-    ${ser.length > 1 ? lineChart({ labels: ser.map((p) => p.label.slice(2).replace('-', '.')), series: [{ name: '평가액', values: ser.map((p) => p.value), color: 'var(--c-income)', area: true }, { name: '투자원금', values: ser.map((p) => p.principal), color: 'var(--c-trf)', dash: true }] })
-      : `<p class="muted">기록된 시점이 ${ser.length}개라 추이는 다음 달부터 그려집니다. 매달 뱅샐 파일이 쌓이면 원금 대비 평가액이 어떻게 벌어지는지 보입니다.${st.valuations.length ? '' : ' 과거 기록이 있다면 설정에서 자산현황 시트를 넣으면 과거 추이도 그려집니다.'}</p>`}
-    ${withRet.length > 1 ? `<h3 class="mt">원금 대비 수익률 추이</h3>${lineChart({ labels: ser.map((p) => p.label.slice(2).replace('-', '.')), series: [{ name: '수익률(%)', values: rets.map((r) => (r == null ? null : Math.round(r * 10) / 10)), color: 'var(--c-accent)' }], money: false, height: 180 })}` : ''}
+  <section class="card"><h2>${style === 'long' ? '얼마나 우상향하고 있나' : '원금 대비 수익률 추이'} <span class="muted small">평가액·원금 그래프는 '요약'에 있습니다</span></h2>
+    ${withRet.length > 1 ? lineChart({ labels: ser.map((p) => p.label.slice(2).replace('-', '.')), series: [{ name: '수익률(%)', values: rets.map((r) => (r == null ? null : Math.round(r * 10) / 10)), color: 'var(--c-accent)' }], money: false, height: 200 })
+      : `<p class="muted">기록된 시점이 ${ser.length}개라 추이는 다음 달부터 그려집니다. 매달 뱅샐 파일이 쌓이면 원금 대비 수익률이 어떻게 변하는지 보입니다.${st.valuations.length ? '' : ' 과거 기록이 있다면 설정 → 데이터에서 자산현황 시트를 넣으면 과거 추이도 그려집니다.'}</p>`}
   </section>
   <section class="card"><h2>투자 방식 점검 <span class="muted small">참고용 관찰 · 투자 권유가 아닙니다</span></h2>
     ${obs.length ? `<ul class="issues">${obs.map(([lv, t, d]) => `<li class="iss ${lv === 'ok' ? 'info' : lv}"><span class="iss-lv">${lv === 'ok' ? '좋음' : lv === 'warn' ? '주의' : '참고'}</span><div><b>${esc(t)}</b><div class="muted small">${esc(d)}</div></div></li>`).join('')}</ul>` : '<p class="muted">데이터가 쌓이면 관찰 결과가 나옵니다.</p>'}
@@ -461,9 +463,10 @@ function viewFinance(main) {
       <div class="kpi"><div class="k-label">월 이자 (추정)</div><div class="k-val neg">${won(mi)}</div><span class="delta">연 ${man(mi * 12)}원</span></div>
       <div class="kpi"><div class="k-label">가중 평균 금리</div><div class="k-val">${loans.length ? pct(loans.reduce((s, l) => s + l.balance * (l.rate || 0), 0) / Math.max(1, loans.reduce((s, l) => s + l.balance, 0))) : '-'}</div><span class="delta">잔액 기준</span></div>
     </section>
-    <section class="card flush"><div class="scroll"><table class="tbl"><thead><tr><th>대출</th><th class="r">잔액</th><th class="r">금리</th><th class="r">월 이자</th><th>만기</th><th class="r">상환율</th></tr></thead>
-    <tbody>${loans.map((l) => `<tr><td>${esc(l.name)}<div class="muted small">${esc(l.lender)} · ${esc(l.kind)}${l.opened ? ` · ${l.opened} 실행` : ''}</div></td><td class="r nowrap">${won(l.balance)}</td><td class="r">${l.rate ?? '-'}%</td><td class="r nowrap">${won((l.balance * (l.rate || 0)) / 1200)}</td><td class="nowrap">${l.maturity || '-'} ${l.maturity ? `<span class="pill ${dday(l.maturity) <= 180 ? 'neg' : ''}">D-${dday(l.maturity)}</span>` : ''}</td><td class="r">${l.principal ? pct((1 - l.balance / l.principal) * 100) : '-'}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">대출이 없습니다.</td></tr>'}</tbody></table></div></section>
     ${financeTrendHtml()}
+    <h2 class="sec-title">대출 목록 <span class="muted small">행을 누르면 상세</span></h2>
+    <section class="card flush"><div class="scroll"><table class="tbl"><thead><tr><th>대출</th><th class="r">잔액</th><th class="r">금리</th><th class="r">월 이자</th><th>만기</th><th class="r">상환율</th></tr></thead>
+    <tbody>${loans.map((l) => `<tr ${dAttr(`loan|${l.name}`)}><td>${esc(l.name)}<div class="muted small">${esc(l.lender)} · ${esc(l.kind)}${l.opened ? ` · ${l.opened} 실행` : ''}</div></td><td class="r nowrap">${won(l.balance)}</td><td class="r">${l.rate ?? '-'}%</td><td class="r nowrap">${won((l.balance * (l.rate || 0)) / 1200)}</td><td class="nowrap">${l.maturity || '-'} ${l.maturity ? `<span class="pill ${dday(l.maturity) <= 180 ? 'neg' : ''}">D-${dday(l.maturity)}</span>` : ''}</td><td class="r">${l.principal ? pct((1 - l.balance / l.principal) * 100) : '-'}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">대출이 없습니다.</td></tr>'}</tbody></table></div></section>
     <p class="muted small">금리를 비교해 갈아타기(대환)를 검토할 때는 아래 금리비교 사이트를 참고하세요.</p>${linkRow('finance')}`;
     return;
   }
@@ -648,3 +651,10 @@ function viewBroker(el) {
     };
   });
 }
+
+DETAIL.loan = (name) => {
+  const L = snapSummaries().at(-1); const l = (L?.snap.loans || []).find((x) => x.name === name); if (!l) return null;
+  const d = l.maturity ? dday(l.maturity) : null;
+  const rows = [['대출 기관', l.lender], ['종류', l.kind], ['실행일', l.opened || '-'], ['만기', l.maturity ? `${l.maturity}${d != null ? (d >= 0 ? ` (D-${d})` : ' (지남)') : ''}` : '-'], ['잔액', won(l.balance)], ['금리', l.rate == null ? '-' : `${l.rate}%`], ['월 이자(추정)', won((l.balance * (l.rate || 0)) / 1200)], ['연 이자(추정)', won((l.balance * (l.rate || 0)) / 100)]];
+  return { title: l.name, html: `<table class="tbl"><tbody>${rows.map(([k, v]) => `<tr><td class="muted">${k}</td><td class="r">${esc(String(v ?? '-'))}</td></tr>`).join('')}</tbody></table><p class="muted small">월 이자는 잔액 × 금리 ÷ 12로 어림한 값입니다. ${monthLabel(L.sum.month)} 기준.</p>` };
+};
