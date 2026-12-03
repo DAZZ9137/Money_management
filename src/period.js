@@ -225,7 +225,8 @@ function summaryPane() {
     head(`현재 상태 · ${asOf || '자산 데이터 없음'}`);
     if (sum) {
       const prev = list.at(-2)?.sum;
-      out.push(paneCard('순자산', `${man(sum.net)}원`, prev ? `직전 스냅샷 대비 ${sMan(sum.net - prev.net)}` : '', 'pn-hero'));
+      const ow = ownershipView(sum, st.estate?.props || []);
+      out.push(paneCard('순자산 (전체 금액)', `${man(sum.net)}원`, [prev ? `직전 스냅샷 대비 ${sMan(sum.net - prev.net)}` : '', ow.hasJoint ? `내 지분 기준 ${man(ow.mine.net)}` : ''].filter(Boolean).join(' · '), 'pn-hero'));
       out.push(paneRows('자산·부채', [['총자산', man(sum.assets)], ['총부채', man(sum.debt), 'neg'], ['유동자산', man(sum.liquid)]]));
       out.push(paneRows('자산군', BS_GROUPS.filter((g) => sum.groups[g]).map((g) => [`<i class="sw" style="background:${GROUP_COLOR[g]}"></i>${g}`, `${man(sum.groups[g])} <span class="muted">${pct((sum.groups[g] / (sum.assets || 1)) * 100)}</span>`])));
     } else out.push(paneCard('자산', '뱅샐 파일을 넣으면 표시'));

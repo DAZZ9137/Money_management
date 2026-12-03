@@ -267,12 +267,21 @@ export function planImport(existing, parsedFiles) {
 }
 
 // ───────── 집계 ─────────
-/** flags: { [txId]: { nonIncome: true } } — 소득이 아닌 입금(보증금 반환 등) */
+/**
+ * flags: { [txId]: { nonIncome: true, oneOff: true } }
+ *  - nonIncome: 소득이 아닌 입금(보증금 반환 등) — 수입 계산에서만 뺀다
+ *  - oneOff: 일회성 거래(보증금 인상분·큰 목돈 등) — 수입·지출·저축 계산과 그래프에서 뺀다(CASH_OPTS.includeOneOff가 켜지면 포함)
+ */
+export const CASH_OPTS = { includeOneOff: false };
+export const isOneOff = (t, flags) => !!flags?.[t.id]?.oneOff && (t.type === TX_TYPES.INCOME || t.type === TX_TYPES.EXPENSE);
+/** 현금흐름·소비 분석에 쓸 거래(일회성으로 표시한 거래는 기본적으로 뺀다) */
+export const cashTxs = (txs, flags = {}) => (CASH_OPTS.includeOneOff ? txs : txs.filter((t) => !isOneOff(t, flags)));
 export function monthlyCashflow(txs, flags = {}) {
   const g = new Map();
   for (const t of txs) {
-    if (!g.has(t.month)) g.set(t.month, { month: t.month, income: 0, expense: 0, transfer: 0, nonIncome: 0 });
+    if (!g.has(t.month)) g.set(t.month, { month: t.month, income: 0, expense: 0, transfer: 0, nonIncome: 0, oneOffIn: 0, oneOffOut: 0 });
     const r = g.get(t.month);
+    if (!CASH_OPTS.includeOneOff && isOneOff(t, flags)) { r[t.type === TX_TYPES.INCOME ? 'oneOffIn' : 'oneOffOut'] += t.amount; continue; }
     if (t.type === TX_TYPES.INCOME) { if (flags[t.id]?.nonIncome) r.nonIncome += t.amount; else r.income += t.amount; }
     else if (t.type === TX_TYPES.EXPENSE) r.expense += t.amount;
     else if (isTransfer(t.type)) r.transfer += t.amount;
@@ -592,7 +601,7 @@ export function snapshotSummary(snap, cfg = {}) {
     if (m.from && snap.month < m.from) continue;
     if (m.to && snap.month > m.to) continue;
     const share = m.share ?? 100;
-    items.push({ side: m.side, group: m.side === 'debt' ? '부채' : m.group || '기타', name: m.name, amount: m.amount, share, excluded: '', value: (m.amount * share) / 100, manual: true });
+    items.push({ side: m.side, group: m.side === 'debt' ? '부채' : m.group || '기타', name: m.name, amount: m.amount, share, excluded: '', value: (m.amount * share) / 100, manual: true, estate: !!m.estate, propName: m.propName });
   }
   const groups = Object.fromEntries(BS_GROUPS.map((g) => [g, 0]));
   let debt = 0;
@@ -604,6 +613,29 @@ export function snapshotSummary(snap, cfg = {}) {
   const inv = snap.holdings.reduce((o, h) => ({ p: o.p + h.principal, v: o.v + h.value }), { p: 0, v: 0 });
   return { month: snap.month, date: snap.exportedAt, groups, assets, debt, net: assets - debt, liquid: groups.현금성 + groups.저축,
     invest: { principal: inv.p, value: inv.v, gain: inv.v - inv.p, pct: inv.p ? (inv.v / inv.p - 1) * 100 : null }, items };
+}
+
+/**
+ * 전체 금액 기준 / 내 지분 기준 두 가지로 총자산·총부채·순자산을 나란히 계산한다.
+ * - 전체 금액: 뱅샐 시세·잔액 그대로(공동명의 부동산도 100%) — 앱의 기본 기준
+ * - 내 지분: 공동명의 부동산과 그 집의 받은 보증금만 내 지분(%)으로 환산. 계좌 보정으로 이미 지분을 준 항목은 다시 줄이지 않는다.
+ * 부채는 금융부채(대출·카드 등)와 받은 보증금(세입자에게 돌려줄 돈)으로 나눈다.
+ */
+export function ownershipView(sum, props = []) {
+  const findProp = (it) => (it.estate ? props.find((p) => p.name === it.propName) : props.find((p) => p.bsName && p.bsName === it.name) || props.find((p) => samePlace(p.name, it.name)));
+  const blank = () => ({ fin: 0, estate: 0, etc: 0, loans: 0, deposits: 0 });
+  const full = blank(), mine = blank(), joint = [];
+  for (const it of sum.items) {
+    if (it.excluded || !it.value) continue;
+    const isEstate = (it.side === 'asset' && it.group === '부동산') || it.estate;
+    const p = isEstate ? findProp(it) : null;
+    const sh = p?.myShare && p.myShare > 0 && p.myShare < 100 && it.share >= 100 ? p.myShare : 100;
+    const key = it.side === 'debt' ? (it.estate ? 'deposits' : 'loans') : it.group === '부동산' ? 'estate' : ['차량·동산', '기타'].includes(it.group) ? 'etc' : 'fin';
+    full[key] += it.value; mine[key] += (it.value * sh) / 100;
+    if (sh < 100) joint.push({ name: p.name, share: sh, kind: it.side === 'debt' ? '받은 보증금' : '시세', value: it.value, mine: (it.value * sh) / 100 });
+  }
+  const fold = (o) => { const assets = o.fin + o.estate + o.etc, debt = o.loans + o.deposits; return { ...o, assets, debt, net: assets - debt }; };
+  return { full: fold(full), mine: fold(mine), joint, hasJoint: joint.length > 0 };
 }
 
 /** 증권사·종목별 집계 */

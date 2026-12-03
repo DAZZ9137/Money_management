@@ -22,13 +22,43 @@ function openDetail(title, html, bind) {
   el.classList.add('open');
   document.body.classList.add('drawer-open');
   if (bind) bind(body);
-  $('.drawer-box button', el)?.focus();
+  if (!dockMode()) $('.drawer-box button', el)?.focus();
+  refitSoon();
 }
 function closeDetail() {
   const el = $('#drawer');
   if (el) el.classList.remove('open');
   document.body.classList.remove('drawer-open');
+  refitSoon();
 }
+/** 넓은 화면(1200px 이상)에서는 상세가 팝업이 아니라 화면 오른쪽에 붙어(도킹) 본문과 나란히 보인다 */
+function dockMode() { return window.matchMedia('(min-width: 1200px)').matches; }
+let fitTimer = 0;
+function refitSoon() { clearTimeout(fitTimer); fitTimer = setTimeout(() => fitCharts(), 280); }
+
+/** 그래프 글씨를 화면 크기와 상관없이 같은 크기(약 11.5px)로 맞추고, 겹치는 가로축 눈금은 숨긴다 */
+function fitCharts(root = document) {
+  root.querySelectorAll('svg.chart').forEach((svg) => {
+    const vb = svg.viewBox?.baseVal, w = svg.clientWidth;
+    if (!vb || !vb.width || !w) return;
+    const k = vb.width / w;
+    svg.style.setProperty('--tk', `${(11.5 * k).toFixed(2)}px`);
+    let end = -Infinity;
+    svg.querySelectorAll('text.tick[text-anchor=middle]').forEach((t) => {
+      t.removeAttribute('visibility');
+      const b = t.getBBox();
+      if (b.x < end + 6 * k) t.setAttribute('visibility', 'hidden'); else end = b.x + b.width;
+    });
+  });
+  root.querySelectorAll('svg.donut-svg').forEach((svg) => {
+    const c = svg.querySelector('.d-center'), sub = svg.querySelector('.d-sub');
+    if (!c) return;
+    c.style.fontSize = ''; const bw = c.getBBox().width;
+    if (bw > 96) c.style.fontSize = `${(17 * 96 / bw).toFixed(1)}px`;
+    if (sub) { sub.style.fontSize = ''; const sw = sub.getBBox().width; if (sw > 96) sub.style.fontSize = `${(11 * 96 / sw).toFixed(1)}px`; }
+  });
+}
+window.addEventListener('resize', () => refitSoon());
 function showDetail(spec) {
   const [k, ...rest] = String(spec).split('|');
   const f = DETAIL[k];
@@ -80,6 +110,19 @@ const WHY = {
   snapshot: () => ({
     title: '스냅샷(실제값)이란?',
     html: '<div class="why-body"><p>뱅크샐러드에서 파일을 내보낸 <b>그 날의 계좌·종목·대출 상태 사진</b>입니다. 매달 한 번 넣으면 달마다 실제값이 쌓입니다.</p><p>내보낸 날과 기준 달이 2달 이상 다르면 내보낸 달로 바로잡아 보여 줍니다.</p></div>',
+  }),
+  calc: () => ({
+    title: '총자산·총부채·순자산은 어떻게 계산하나요?',
+    html: `<div class="why-body">
+      <h3>한 줄 요약</h3><p><b>순자산 = 총자산 − 총부채</b>. 같은 계산을 <b>전체 금액 기준</b>과 <b>내 지분 기준</b> 두 가지로 보여 줍니다.</p>
+      <dl>
+        <dt>총자산</dt><dd>뱅크샐러드 자산(현금·저축·투자·연금·보험·부동산·차량 등)을 모두 더한 값입니다. 부동산은 뱅샐에 적은 시세입니다.</dd>
+        <dt>총부채</dt><dd><b>대출·카드 등 금융부채</b> + <b>받은 보증금</b>(부동산 탭에 입력한, 세입자에게 돌려줄 돈)입니다. 받은 보증금은 뱅샐에 없지만 갚아야 할 돈이라 부채로 더합니다.</dd>
+        <dt>전체 금액 기준</dt><dd>공동명의 집도 시세 <b>100%</b>, 받은 보증금도 <b>100%</b>로 계산합니다. 우리 집안 전체 재산 규모를 보는 기본 숫자입니다.</dd>
+        <dt>내 지분 기준</dt><dd>공동명의 부동산의 시세와 그 집의 받은 보증금을 <b>내 지분(%)</b>만큼만 반영합니다. 계좌 보정에서 이미 지분을 준 항목은 다시 줄이지 않습니다. 지분은 부동산 탭의 '내 지분 %'에서 바꿉니다.</dd>
+        <dt>보기 범위</dt><dd>홈의 '보기 범위'는 아래 <b>구성 그래프·추이</b>에만 적용됩니다. 위쪽 큰 숫자와 이 표는 범위와 상관없이 항상 전체를 보여 줍니다.</dd>
+      </dl>
+      <p class="muted small">숫자가 이상하면 뱅샐 자산 목록과 '데이터 점검'에서 빠지거나 겹친 항목이 없는지 확인하세요.</p></div>`,
   }),
   invperiod: () => ({
     title: '기간 투자손익은 어떻게 계산하나요?',

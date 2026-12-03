@@ -496,7 +496,8 @@ function hbars(items, { active, total, detail } = {}) {
 
 // ───────── 앱 셸 ─────────
 function renderApp() {
-  if (!S.store) return renderLock(); // 잠긴 뒤 늦게 끝난 동기화 등이 화면을 그리지 않도록
+  if (!S.store) return renderLock();
+  CASH_OPTS.includeOneOff = !!S.ui.oneOffIn; // 잠긴 뒤 늦게 끝난 동기화 등이 화면을 그리지 않도록
   document.body.classList.remove('locked');
   const st = S.store;
   if (ALIAS[S.view]) { const a = ALIAS[S.view]; S.view = a[0]; if (a[1]) (S.ui.sub ||= {})[a[0]] = a[1]; }
@@ -527,7 +528,7 @@ function renderApp() {
       <main id="main"></main>
     </div>
   </div>`;
-  $('.tabs').onclick = (e) => { const b = e.target.closest('[data-view]'); if (b) { S.view = b.dataset.view; renderApp(); window.scrollTo(0, 0); } };
+  $('.tabs').onclick = (e) => { const b = e.target.closest('[data-view]'); if (b) { closeDetail(); S.view = b.dataset.view; renderApp(); window.scrollTo(0, 0); } };
   $('#lock-btn').onclick = lock;
   $('#switch-btn').onclick = lock;
   bindThemeBtn();
@@ -535,6 +536,7 @@ function renderApp() {
   bindPane();
   const main = $('#main');
   ({ home: viewHomeTab, cash: viewCash, invest: viewInvestTab, estate: viewEstate, finance: viewFinance, etc: viewEtc, check: viewCheck, data: viewData })[S.view](main, months);
+  requestAnimationFrame(() => fitCharts());
 }
 
 function monthSelect(id, months, value, { all = false } = {}) {
@@ -690,12 +692,13 @@ function viewTx(main, months) {
   </header>
   <p class="muted">${nf.format(list.length)}건 · 합계 ${won(sum)}. 수입 중 보증금 반환·대출 실행처럼 소득이 아닌 입금은 <b>소득 아님</b>에 체크하면 수입·저축률 계산에서 빠집니다.</p>
   <section class="card flush">
-    <table class="tbl tx"><thead><tr><th>날짜</th><th>계좌</th><th>분류</th><th>내용</th><th class="r">금액</th><th>유형</th><th>소득 아님</th></tr></thead>
+    <table class="tbl tx"><thead><tr><th>날짜</th><th>계좌</th><th>분류</th><th>내용</th><th class="r">금액</th><th>유형</th><th>소득 아님</th><th title="보증금 인상분 같은 큰 일회성 금액은 체크하면 수입·지출 계산과 그래프에서 빠집니다">일회성</th></tr></thead>
     <tbody>${shown.map((t) => `<tr>
       <td class="nowrap">${t.date.slice(0, 10)}</td><td>${esc(t.asset)}</td>
       <td>${esc(t.category)}<span class="muted"> / ${esc(t.subcategory)}</span></td><td>${esc(t.description)}</td>
       <td class="r nowrap ${t.type === '수입' ? 'inc' : t.type === '지출' ? 'exp' : 'trf'}">${won(t.amount)}</td><td class="nowrap">${esc(t.type)}</td>
-      <td class="c">${t.type === '수입' ? `<input type="checkbox" data-id="${t.id}" ${S.store.flags[t.id]?.nonIncome ? 'checked' : ''} ${Sync.viewOnly() ? 'disabled' : ''}>` : ''}</td></tr>`).join('')}</tbody></table>
+      <td class="c">${t.type === '수입' ? `<input type="checkbox" data-id="${t.id}" ${S.store.flags[t.id]?.nonIncome ? 'checked' : ''} ${Sync.viewOnly() ? 'disabled' : ''}>` : ''}</td>
+      <td class="c">${t.type === '수입' || t.type === '지출' ? `<input type="checkbox" data-oo="${t.id}" ${S.store.flags[t.id]?.oneOff ? 'checked' : ''} ${Sync.viewOnly() ? 'disabled' : ''}>` : ''}</td></tr>`).join('')}</tbody></table>
     ${list.length > shown.length ? `<button class="link more" id="more">더 보기 (${nf.format(list.length - shown.length)}건 남음)</button>` : ''}
   </section>`;
   $('#f-month').onchange = (e) => { S.ui.txMonth = e.target.value; S.ui.txLimit = 200; renderApp(); };
@@ -704,6 +707,14 @@ function viewTx(main, months) {
   $('#f-q').oninput = (e) => { clearTimeout(tm); tm = setTimeout(() => { S.ui.txQuery = e.target.value; S.ui.txLimit = 200; renderApp(); const f = $('#f-q'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); }, 250); };
   if ($('#more')) $('#more').onclick = () => { S.ui.txLimit += 500; renderApp(); };
   main.querySelector('tbody').onchange = async (e) => {
+    const oo = e.target.dataset.oo;
+    if (oo) {
+      const f = S.store.flags;
+      if (e.target.checked) f[oo] = { ...(f[oo] || {}), oneOff: true };
+      else if (f[oo]) { delete f[oo].oneOff; if (!Object.keys(f[oo]).length) delete f[oo]; }
+      await persist(); toast(e.target.checked ? '일회성으로 표시했습니다. 수입·지출 그래프에서 빠집니다.' : '일회성 표시를 해제했습니다.', 'ok');
+      return;
+    }
     const id = e.target.dataset.id;
     if (!id) return;
     if (e.target.checked) S.store.flags[id] = { ...(S.store.flags[id] || {}), nonIncome: true };
@@ -1200,7 +1211,7 @@ function viewData(main) {
         <li>보관 중인 거래 <b>${nf.format(st.transactions.length)}건</b> · ${dc.months.length ? `${monthLabel(dc.months[0])} ~ ${monthLabel(dc.months.at(-1))}` : '없음'}</li>
         <li>빠진 달 ${dc.gaps.length ? `<b class="warn">${dc.gaps.join(', ')}</b>` : '없음'}</li>
         <li>미분류 지출 ${dc.unclassified.length ? `<b class="warn">${dc.unclassified.length}건 (${won(dc.unclassified.reduce((s, t) => s + t.amount, 0))})</b>` : '없음'}</li>
-        <li>소득 아님 표시 ${Object.values(st.flags).filter((f) => f.nonIncome).length}건</li>
+        <li>소득 아님 표시 ${Object.values(st.flags).filter((f) => f.nonIncome).length}건 · 일회성 표시 ${Object.values(st.flags).filter((f) => f.oneOff).length}건</li>
         <li>가계부 계좌 ${dc.accounts.length}개</li>
         <li>뱅크샐러드 스냅샷 ${st.snapshots.length ? (() => { const e = effectiveSnapshots(st.snapshots); return `<b>${e.list.length}개월</b> (${e.list.map((x) => `${x.month} · 추출 ${esc(fmtDateTime(x.exportedAt).slice(0, 10))}`).join(', ')})${e.fixed.length ? ` <span class="warn">· 기준월이 내보낸 날과 달라 바로잡은 것 ${e.fixed.length}개</span>` : ''}`; })() : '없음'}</li>
         <li>뱅샐 가계부 내역 ${st.bsLedger.length ? (() => { const R = assetHistory().restore; return `<b>${nf.format(st.bsLedger.length)}건</b> · ${esc(st.bsLedger[0].d.slice(0, 10))} ~ ${esc(st.bsLedger.at(-1).d.slice(0, 10))} · 과거 잔액 복원 ${R.ok ? `${R.from} ~ ${R.to}` : `<span class="warn">안 됨 (${esc(R.stop)})</span>`}`; })() : '없음'}</li>

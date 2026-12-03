@@ -1,0 +1,13 @@
+import { parseItems, matches, summarize } from '../tools/collect_estate.mjs';
+import assert from 'node:assert';
+const xml = (items) => `<response><header><resultCode>000</resultCode></header><body><items>${items}</items></body></response>`;
+const t = (n, a, y, m, d, p, c = '') => `<item><aptNm>${n}</aptNm><excluUseAr>${a}</excluUseAr><dealYear>${y}</dealYear><dealMonth>${m}</dealMonth><dealDay>${d}</dealDay><dealAmount> ${p}</dealAmount><floor>5</floor><umdNm>마곡동</umdNm><cdealType>${c}</cdealType></item>`;
+const tr = parseItems(xml(t('마곡엠밸리9단지', '59.97', 2026, 10, 3, '98,000') + t('마곡엠밸리9단지', '59.97', 2026, 11, 12, '101,000') + t('다른단지', '59.9', 2026, 11, 1, '50,000') + t('마곡엠밸리9단지', '84.9', 2026, 11, 2, '130,000') + t('마곡엠밸리9단지', '59.97', 2026, 9, 1, '90,000', 'O')), 'trade');
+assert.equal(tr.length, 5); assert.equal(tr[0].price, 980000000);
+const w = { apt: '마곡엠밸리 9단지', area: 59.9, tol: 1 };
+const m = tr.filter((r) => matches(r, w)); assert.equal(m.length, 3);
+const s = summarize(m, []); assert.equal(s.lastTrade.date, '2026-11-12'); assert.equal(s.trades.length, 2); assert.equal(s.avg5, 995000000);
+assert.throws(() => parseItems('<response><header><resultCode>30</resultCode><resultMsg>KEY</resultMsg></header></response>', 'trade'));
+const rt = parseItems(xml('<item><aptNm>A</aptNm><excluUseAr>60</excluUseAr><dealYear>2026</dealYear><dealMonth>5</dealMonth><dealDay>1</dealDay><deposit>45,000</deposit><monthlyRent>0</monthlyRent></item>'), 'rent');
+assert.equal(rt[0].deposit, 450000000); assert.equal(summarize([], rt).lastJeonse.date, '2026-05-01');
+console.log('estate_collect OK');

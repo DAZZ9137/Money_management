@@ -82,7 +82,7 @@ main { padding: 22px 28px 60px; max-width: 1200px; width: 100%; margin: 0 auto; 
 /* 차트 */
 .chart { width: 100%; height: auto; display: block; }
 .chart .grid { stroke: var(--grid); }
-.chart .tick { fill: var(--ink2); font-size: 11px; }
+.chart .tick { fill: var(--ink2); font-size: var(--tk, 11px); }
 .chart rect.clickable { cursor: pointer; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--ink2); margin-bottom: 4px; }
 .legend span { white-space: nowrap; }
@@ -530,3 +530,27 @@ h3.mini { margin: 10px 0 6px; font-size: 13px; color: var(--ink2); font-weight: 
 .bd-kv { display: grid; gap: 0; }
 .bd-kv > div { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px dashed var(--line); font-size: 13px; }
 .bd-kv > div b { text-align: right; }
+
+/* 상세 창 도킹: 넓은 화면에서는 본문 오른쪽에 붙어 나란히 보인다(어둡게 덮지 않고, 본문도 계속 조작 가능) */
+@media (min-width: 1200px) {
+  .drawer { z-index: 40; }
+  .drawer-bg { display: none; }
+  .drawer-box { top: 0; width: clamp(380px, 30vw, 480px); box-shadow: none; border-left: 1px solid var(--line); background: var(--panel); transform: translateX(102%); pointer-events: auto; }
+  .drawer.open .drawer-box { transform: none; }
+  body.drawer-open { overflow: auto; }
+  body.drawer-open .shell { margin-right: clamp(380px, 30vw, 480px); transition: margin .2s ease; }
+  .shell { transition: margin .2s ease; }
+  .drawer-box header { padding: 12px 16px; }
+}
+/* 도넛 범례: 이름·금액·비율이 서로 붙어 보이게(양끝으로 벌어지지 않게) */
+.donut { grid-template-columns: 150px auto; justify-content: start; gap: 22px; }
+.dlegend { max-width: none; gap: 6px; }
+.dlegend li { grid-template-columns: 12px minmax(56px, 112px) 72px 46px; gap: 8px; justify-content: start; }
+@container (max-width: 340px) { .donut { grid-template-columns: minmax(0, 1fr); justify-items: center; } .dlegend { width: 100%; } .dlegend li { grid-template-columns: 12px minmax(0, 1fr) auto 44px; } }
+@container (min-width: 341px) { .donut { justify-items: start; } }
+/* 자산·부채 계산표 */
+.calc-tbl td, .calc-tbl th { padding: 7px 12px; }
+.calc-tbl tr.sum td { font-weight: 700; border-top: 1px solid var(--line); }
+.calc-tbl tr.total td { font-size: 15px; background: var(--sel); }
+.calc-tbl tr.neg td:not(:first-child) { color: var(--bad); }
+.calc.card p.pad { margin: 0; padding-top: 4px; padding-bottom: 12px; }

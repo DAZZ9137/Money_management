@@ -16,6 +16,7 @@ function go(view, sub) {
   if (view === 'data' && !sub) sub = 'import';
   const a = ALIAS[view];
   if (a) { view = a[0]; sub = sub || a[1]; }
+  closeDetail();
   S.view = view;
   if (sub) (S.ui.sub ||= {})[view] = sub;
   renderApp(); window.scrollTo(0, 0);
@@ -300,7 +301,8 @@ function estateProps() {
 }
 function viewEstate(main) {
   const st = S.store;
-  const { cur, el } = tabShell(main, 'estate', '부동산', [['props', '보유 현황'], ['board', '시세 현황판'], ['history', '거래 이력'], ['links', '시세 바로가기']]);
+  const { cur, el } = tabShell(main, 'estate', '부동산', [['props', '보유 현황'], ['auto', '실거래 시세'], ['board', '시세 현황판'], ['history', '거래 이력'], ['links', '시세 바로가기']]);
+  if (cur === 'auto') return viewEstateAuto(el);
   if (cur === 'board') return viewEstateBoard(el);
   const props = estateProps();
   const own = props.filter((p) => !['매도 완료', '임차 보증금', '거주 종료'].includes(p.role));
@@ -314,7 +316,7 @@ function viewEstate(main) {
     return;
   }
   if (cur === 'history') {
-    const ev = [...(st.estate?.events || [])].sort((a, b) => a.date.localeCompare(b.date));
+    const ev = [...(st.estate?.events || [])].sort((a, b) => b.date.localeCompare(a.date));  // 최근 일이 맨 위
     el.innerHTML = `
     <section class="card"><h2>부동산 거래 이력</h2>
       ${ev.length ? `<ol class="timeline">${ev.map((e, i) => `<li><span class="tl-d">${esc(e.date)}</span><div><b>${esc(e.prop)}</b> · ${esc(e.kind)}${e.amount ? ` · ${won(e.amount)}` : ''}${e.memo ? `<div class="muted small">${esc(e.memo)}</div>` : ''}</div>${Sync.viewOnly() ? '' : `<button class="link danger" data-del-ev="${i}">삭제</button>`}</li>`).join('')}</ol>`
@@ -369,7 +371,7 @@ function viewEstate(main) {
     };
     const f = $('#ev-form');
     if (f) f.onsubmit = async (e) => { e.preventDefault(); st.estate.events.push({ date: f.date.value, prop: f.prop.value.trim(), kind: f.kind.value, amount: Number(String(f.amount.value).replace(/[,\s원]/g, '')) || 0, memo: f.memo.value.trim() }); await persist(); renderApp(); };
-    el.onclick = async (e) => { const i = e.target.dataset?.delEv; if (i == null) return; const sorted = [...st.estate.events].sort((a, b) => a.date.localeCompare(b.date)); st.estate.events = st.estate.events.filter((x) => x !== sorted[+i]); await persist(); renderApp(); };
+    el.onclick = async (e) => { const i = e.target.dataset?.delEv; if (i == null) return; const sorted = [...st.estate.events].sort((a, b) => b.date.localeCompare(a.date)); st.estate.events = st.estate.events.filter((x) => x !== sorted[+i]); await persist(); renderApp(); };
     return;
   }
   const totalV = own.reduce((s, p) => s + (p.value || 0), 0);
@@ -412,6 +414,9 @@ function viewEstate(main) {
         <label>받은 전세·월세 보증금<input name="tenantDeposit" inputmode="numeric" value="${p.tenantDeposit || ''}"></label>
         <label>매도일<input name="sellDate" type="date" value="${esc(p.sellDate || '')}"></label>
         <label>매도가<input name="sellPrice" inputmode="numeric" value="${p.sellPrice || ''}"></label>
+        <label>시군구 코드(5자리)<input name="lawd" inputmode="numeric" maxlength="5" value="${esc(p.lawd || '')}" placeholder="예: 11500"></label>
+        <label>실거래 단지명<input name="aptName" value="${esc(p.aptName || '')}" placeholder="실거래가 단지명 일부"></label>
+        <label>전용면적 ㎡<input name="areaM2" inputmode="decimal" value="${p.areaM2 || ''}" placeholder="예: 59.97"></label>
         <label>검색용 단지명<input name="searchName" value="${esc(p.searchName || searchName(p))}" placeholder="예: ○○동 ○○아파트"></label>
         <label>주소(선택)<input name="address" value="${esc(p.address || '')}" placeholder="예: ○○시 ○○동 123"></label>
         <label class="wide">단지 페이지 주소 붙여넣기 <span class="muted small">(여러 개 가능 · 줄바꿈/공백 구분 · 사이트 자동 구분)</span><textarea name="links" rows="2" placeholder="https://new.land.naver.com/complexes/...&#10;https://hogangnono.com/apt/...">${esc(Object.values(propLinks(p)).join('\n'))}</textarea></label>
@@ -439,7 +444,7 @@ function viewEstate(main) {
   el.querySelectorAll('.est-form').forEach((f) => { f.onsubmit = (e) => {
     e.preventDefault();
     const n = (k) => Number(String(f[k].value).replace(/[,\s원]/g, '')) || null;
-    saveProp({ id: f.dataset.id, bsName: f.bsName.value || null, name: f.name.value.trim(), role: f.role.value, myShare: Math.min(100, Math.max(1, Number(f.myShare.value) || 100)), buyDate: f.buyDate.value || null, buyPrice: n('buyPrice'), buyCost: n('buyCost'), tenantDeposit: n('tenantDeposit'), sellDate: f.sellDate.value || null, sellPrice: n('sellPrice'), searchName: f.searchName.value.trim(), address: f.address.value.trim(), links: Object.fromEntries(f.links.value.split(/\s+/).filter((u) => /^https?:\/\//.test(u)).map((u) => [siteOf(u), u])), link: null, memo: f.memo.value.trim() });
+    saveProp({ id: f.dataset.id, bsName: f.bsName.value || null, name: f.name.value.trim(), role: f.role.value, myShare: Math.min(100, Math.max(1, Number(f.myShare.value) || 100)), buyDate: f.buyDate.value || null, buyPrice: n('buyPrice'), buyCost: n('buyCost'), tenantDeposit: n('tenantDeposit'), sellDate: f.sellDate.value || null, sellPrice: n('sellPrice'), lawd: f.lawd.value.trim(), aptName: f.aptName.value.trim(), areaM2: Number(f.areaM2.value) || null, searchName: f.searchName.value.trim(), address: f.address.value.trim(), links: Object.fromEntries(f.links.value.split(/\s+/).filter((u) => /^https?:\/\//.test(u)).map((u) => [siteOf(u), u])), link: null, memo: f.memo.value.trim() });
   }; });
   if ($('#add-prop')) $('#add-prop').onclick = () => saveProp({ id: 'p' + Date.now().toString(36), name: '새 부동산', role: '매도 완료' });
 }
