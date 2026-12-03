@@ -6708,7 +6708,15 @@ function bdProp(p) {
 function viewEstateBoard(el) {
   const st = S.store, b = st.estate?.board, ro = Sync.viewOnly();
   const a = b?.as_of || {};
-  const asof = b ? `<p class="muted small">조사 ${esc(a.survey || '-')} · KB 시세 ${esc(a.kb_price || '-')} · 공시가격 ${esc(a.official_price || '-')} · 실거래는 신고 지연(최대 약 50일)이 있을 수 있어요. 투자 판단의 근거가 아닌 참고용입니다.</p>` : '';
+  const ago = (d) => (d ? Math.max(0, Math.round((Date.now() - Date.parse(d)) / 864e5)) : null);
+  const sv = ago(a.survey), kbd = ago(a.kb_price);
+  const stale = sv != null && sv > 7;
+  const asof = b ? `<section class="card bd-asof ${stale ? 'warn-box' : ''}"><div class="bd-kv">
+    <div><span class="muted">조사(매물·호가·실거래 확인)</span><b>${esc(a.survey || '-')}${sv != null ? ` · ${sv === 0 ? '오늘' : `${sv}일 전`}` : ''}</b></div>
+    <div><span class="muted">KB 시세 기준일</span><b>${esc(a.kb_price || '-')}${kbd != null ? ` · ${kbd}일 전` : ''}</b></div>
+    <div><span class="muted">공시가격 기준일</span><b>${esc(a.official_price || '-')}</b></div>
+    <div><span class="muted">이 앱에 반영한 때</span><b>${b.savedAt ? esc(new Date(b.savedAt).toLocaleString('ko-KR')) : '-'}</b></div></div>
+    <p class="small ${stale ? 'warn' : 'muted'}">${stale ? `조사한 지 ${sv}일이 지났습니다. 새 시세를 받아 아래에서 다시 반영하세요. ` : ''}자동으로 바뀌지 않고, 새 JSON을 붙여 넣을 때만 갱신됩니다. 실거래는 신고 지연(최대 약 50일)이 있어 최근 거래가 빠져 있을 수 있고, 참고용이며 투자 판단의 근거가 아닙니다.</p></section>` : '';
   const tot = b ? (() => {
     const ownP = b.properties.filter((p) => p.holding?.startsWith('owned'));
     const v = ownP.reduce((s, p) => s + (p.kb_price?.sale?.mid || 0), 0), cost = ownP.reduce((s, p) => s + (p.my_contract?.purchase_price || 0), 0), dep = ownP.reduce((s, p) => s + (p.my_contract?.jeonse_deposit || 0), 0);
