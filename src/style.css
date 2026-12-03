@@ -13,7 +13,7 @@
     --c-income: #58b88d; --brand: #2f7d5b; --c-expense: #e57a62; --c-accent: #7b9cf0; --sel: #232a3a; }
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
+html, body { overscroll-behavior-y: none; margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
 button, input, select { font: inherit; color: inherit; }
 h1 { font-size: 22px; margin: 0; letter-spacing: -0.02em; }
 h2 { font-size: 15px; margin: 0 0 12px; }
@@ -470,3 +470,20 @@ main { container-type: inline-size; }
 .restore-tbl td:first-child, .restore-tbl th:first-child { position: sticky; left: 0; background: var(--panel); min-width: 150px; z-index: 1; }
 .restore-tbl tr.sel td:first-child { background: var(--sel); }
 .note + .note { margin-top: 6px; }
+
+/* 패턴 잠금 */
+.secret { display: grid; gap: 10px; }
+.secret .seg.sm { justify-self: start; } .secret .seg.sm button { padding: 5px 14px; }
+.pat-host { display: grid; justify-items: center; }
+.pat { width: min(240px, 70vw); aspect-ratio: 1; background: var(--bg); border: 1px solid var(--line); border-radius: 16px; touch-action: none; user-select: none; -webkit-user-select: none; }
+.pat-svg { width: 100%; height: 100%; touch-action: none; display: block; }
+.pat-pt { fill: var(--ink2); opacity: .55; transition: .12s; }
+.pat-dot.on .pat-pt { fill: var(--good); opacity: 1; r: 11; }
+.pat-hit { fill: transparent; }
+.pat-line { fill: none; stroke: var(--good); stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; opacity: .8; }
+.pat-tail { stroke: var(--good); stroke-width: 5; stroke-linecap: round; opacity: .45; }
+.pat.bad, .bad .pat { border-color: var(--bad); } .bad .pat-pt, .bad .pat-line { fill: var(--bad); stroke: var(--bad); }
+.pat-msg.ok { color: var(--good); }
+.lock-change { align-items: flex-start; }
+.ptr { position: fixed; top: calc(env(safe-area-inset-top) + 8px); left: 50%; transform: translate(-50%, -60px); z-index: 80; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; font-size: 12.5px; color: var(--ink2); box-shadow: 0 2px 8px #0002; pointer-events: none; }
+.ptr.go { color: var(--ink); font-weight: 600; }

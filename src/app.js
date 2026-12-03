@@ -1,6 +1,6 @@
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.11.1';
+const APP_VERSION = '0.12.0';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><g transform="translate(256 256) scale(0.928) translate(-262.5 -296.5)"><rect x="104" y="250" width="80" height="96" rx="18" fill="#f6f5f2" opacity=".55"/><rect x="212" y="176" width="80" height="170" rx="18" fill="#f6f5f2" opacity=".8"/><rect x="320" y="96" width="80" height="250" rx="18" fill="#f6f5f2" opacity="1"/><g transform="rotate(-6 256 384)"><rect x="100.0" y="320.0" width="336" height="164" rx="21.3" fill="#c9962e"/><rect x="88.0" y="302.0" width="336" height="164" rx="21.3" fill="#f2c14e"/><rect x="101.0" y="315.0" width="310" height="138" rx="12.8" fill="none" stroke="#1f4d3a" stroke-opacity=".3" stroke-width="6"/><circle cx="256" cy="384" r="50.8" fill="#1f4d3a"/><g fill="none" stroke="#f2c14e" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="8.1" d="M234.2 364.7 L245.1 403.3 L256.0 372.8 L266.9 403.3 L277.8 364.7"/><path stroke-width="5.0" d="M227.3 379.0 H284.7 M227.3 389.0 H284.7"/></g><circle cx="135.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/><circle cx="377.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/></g></g></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -180,6 +180,7 @@ const Sync = {
     // 이 기기에서 체크한 '뱅샐에서 조정함' 표시는 드라이브 내용을 받아도 지우지 않는다
     data.bsReview = { ...data.bsReview, ...(S.store.bsReview || {}) };
     S.store = data; S.key = key; S.salt = salt;
+    if (pin) await setUserLock(lockTypeOf(pin));
     await DB.set(kV(), await encryptJson(S.key, S.salt, S.store));
     Object.assign(S.profile.drive, { lastRemoteTime: modifiedTime, dirty: false, lastSync: new Date().toISOString() });
     await this.saveProfile();
@@ -273,6 +274,8 @@ async function saveUsers() {
   // 브라우저가 localStorage를 지워도 남도록 IndexedDB에도 마지막 사용자를 적어 둔다
   if (S.uid) { S.lastUser = { id: S.uid, at: new Date().toISOString() }; await DB.set('lastUser', S.lastUser); }
 }
+const curLock = () => S.users.find((u) => u.id === S.uid)?.lock || 'pin';
+async function setUserLock(type) { const u = S.users.find((x) => x.id === S.uid); if (u) { u.lock = type; await saveUsers(); } }
 async function loadUsers() {
   const users = (await DB.get('users')) || [];
   // v0.2.2 이전(한 브라우저 한 명) 데이터를 첫 사용자로 옮긴다
@@ -300,6 +303,34 @@ document.addEventListener('visibilitychange', () => {
   else if (S.store && S.hiddenAt && Date.now() - S.hiddenAt > AUTO_LOCK_MS) { lock(); toast('5분 넘게 자리를 비워 잠갔습니다.'); }
 });
 
+// 화면을 아래로 당기면: 브라우저 새로고침(→ 앱이 잠김) 대신 화면·드라이브만 새로 고친다. 잠금은 상단 '잠금' 버튼.
+(function pullToRefresh() {
+  let y0 = null, dy = 0, ind = null;
+  const THRESH = 90;
+  const ensure = () => { if (!ind) { ind = document.createElement('div'); ind.className = 'ptr'; document.body.appendChild(ind); } return ind; };
+  const hide = () => { if (ind) { ind.style.transform = 'translate(-50%, -60px)'; ind.classList.remove('go'); } };
+  document.addEventListener('touchstart', (e) => {
+    const t = e.target;
+    y0 = (S.store && e.touches.length === 1 && window.scrollY <= 0 && !t.closest?.('input, textarea, select, .pat, [data-noptr]')) ? e.touches[0].clientY : null; dy = 0;
+  }, { passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (y0 == null) return;
+    dy = e.touches[0].clientY - y0;
+    if (dy <= 10 || window.scrollY > 0) { hide(); return; }
+    const el = ensure(); const k = Math.min(dy, THRESH * 1.4);
+    el.textContent = dy >= THRESH ? '놓으면 새로고침' : '당겨서 새로고침';
+    el.classList.toggle('go', dy >= THRESH);
+    el.style.transform = `translate(-50%, ${Math.min(k * 0.6, 70) - 30}px)`;
+  }, { passive: true });
+  document.addEventListener('touchend', async () => {
+    const fire = y0 != null && dy >= THRESH && S.store; y0 = null;
+    hide();
+    if (!fire) return;
+    toast('새로고침');
+    if (Sync.connected() && Drive.hasToken()) { try { await syncNow(); } catch {} } else renderApp();
+  }, { passive: true });
+})();
+
 // ───────── 잠금 화면 ─────────
 function renderLock() {
   document.body.classList.add('locked');
@@ -319,23 +350,22 @@ function renderLock() {
       <div class="brand">${LOGO} 셀프자산관리</div>
       ${adding ? `
         <h1>${S.users.length ? '사용자 추가' : '처음 설정'}</h1>
-        <p class="muted">사용자마다 데이터가 따로 저장되고, 각자의 PIN으로 암호화됩니다. PIN을 잊으면 백업 파일이나 구글드라이브 없이는 복구할 수 없습니다.</p>
+        <p class="muted">사용자마다 데이터가 따로 저장되고, 각자의 PIN 또는 패턴으로 암호화됩니다. 잊으면 백업 파일이나 구글드라이브 없이는 복구할 수 없습니다.</p>
         <form id="setup">
           <label>사용자<select name="owner">${names.map((n) => `<option>${n}</option>`).join('')}<option value="__custom">직접 입력</option></select></label>
           <label class="custom ${names.length ? 'hidden' : ''}">이름<input name="custom" maxlength="10" autocomplete="off"></label>
-          <label>PIN (숫자 4~8자리)<input name="pin" type="password" inputmode="numeric" pattern="\\d{4,8}" required autocomplete="new-password"></label>
-          <label>PIN 확인<input name="pin2" type="password" inputmode="numeric" pattern="\\d{4,8}" required autocomplete="new-password"></label>
+          <div id="sec-host"></div>
           <div class="row"><button class="primary" type="submit">시작하기</button>${S.users.length ? '<button type="button" class="ghost" id="add-cancel">취소</button>' : ''}</div>
         </form>` : `
         <div class="users">${S.users.map((u) => `<button type="button" class="user-chip ${u.id === S.uid ? 'on' : ''}" data-id="${u.id}">${esc(u.owner)}</button>`).join('')}<button type="button" class="user-chip add" id="add-user">+ 사용자 추가</button></div>
         <h1>${esc(cur.owner)}님의 자산관리</h1>
         <p class="muted small last-login">${lastU ? `이 기기 마지막 로그인: <b>${esc(lastU.owner)}</b>${S.lastUser?.at ? ` · ${new Date(S.lastUser.at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}` : ''}</p>
         <form id="unlock">
-          <label>PIN<input name="pin" type="password" inputmode="numeric" required autocomplete="current-password"></label>
-          <button class="primary" type="submit">열기</button>
+          <div id="sec-host"></div>
+          <button class="primary" type="submit" id="unlock-go">열기</button>
           ${S.users.length > 1 ? `<label class="check inline"><input type="checkbox" id="pin-user" ${S.pinUser === cur.id ? 'checked' : ''}> 이 기기에서는 항상 ${esc(cur.owner)}(으)로 시작</label>` : ''}
         </form>
-        <button class="link danger" id="reset-user">PIN을 잊었어요 (${esc(cur.owner)} 데이터만 이 기기에서 삭제)</button>`}
+        <button class="link danger" id="reset-user">${(cur.lock || 'pin') === 'pattern' ? '패턴' : 'PIN'}을 잊었어요 (${esc(cur.owner)} 데이터만 이 기기에서 삭제)</button>`}
       <p class="ver">v${APP_VERSION} · 데이터는 이 기기와 본인 구글드라이브에만 저장됩니다</p>
     </div>
   </div>`;
@@ -344,19 +374,20 @@ function renderLock() {
     const f = $('#setup');
     if (!names.length) f.owner.value = '__custom';
     f.owner.onchange = () => $('.custom', f).classList.toggle('hidden', f.owner.value !== '__custom');
+    const sec = mountSecret($('#sec-host'), { type: 'pin', switchable: true, confirm: true, autocomplete: 'new-password' });
     if ($('#add-cancel')) $('#add-cancel').onclick = () => { S.lockMode = 'unlock'; renderLock(); };
     f.onsubmit = async (e) => {
       e.preventDefault();
       const owner = f.owner.value === '__custom' ? f.custom.value.trim() : f.owner.value;
       if (!owner) return toast('이름을 입력하세요.', 'error');
       if (taken.includes(owner)) return toast('이미 있는 사용자 이름입니다.', 'error');
-      if (!/^\d{4,8}$/.test(f.pin.value)) return toast('PIN은 숫자 4~8자리입니다.', 'error');
-      if (f.pin.value !== f.pin2.value) return toast('PIN이 서로 다릅니다.', 'error');
+      const secret = sec.get();
+      if (!secret) return;
       const id = 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
-      S.users.push({ id, owner, createdAt: new Date().toISOString() });
+      S.users.push({ id, owner, createdAt: new Date().toISOString(), lock: sec.type() });
       S.uid = id; await saveUsers();
       S.salt = crypto.getRandomValues(new Uint8Array(16));
-      S.key = await deriveKey(f.pin.value, S.salt);
+      S.key = await deriveKey(secret, S.salt);
       S.profile = { owner, createdAt: new Date().toISOString() };
       S.store = emptyStore(owner);
       Drive.useUser(id, null);
@@ -374,20 +405,23 @@ function renderLock() {
       S.uid = b.dataset.id; S.failCount = 0; renderLock();
     };
     const f = $('#unlock');
-    f.pin.focus();
+    const isPat = (cur.lock || 'pin') === 'pattern';
+    const sec = mountSecret($('#sec-host'), { type: cur.lock || 'pin', autocomplete: 'current-password', onPattern: (secret) => tryUnlock(secret) });
+    if (isPat) $('#unlock-go').classList.add('hidden'); else sec.focus();
     const pu = $('#pin-user');
     if (pu) pu.onchange = async () => {
       S.pinUser = pu.checked ? S.uid : null;
       if (S.pinUser) await DB.set('pinUser', S.pinUser); else await DB.del('pinUser');
       toast(pu.checked ? `이 기기에서는 ${cur.owner}(으)로 시작합니다.` : '마지막으로 연 사용자로 시작합니다.', 'ok');
     };
-    f.onsubmit = async (e) => {
-      e.preventDefault();
-      if (Date.now() < S.lockedUntil) return toast(`잠시 후 다시 시도하세요 (${Math.ceil((S.lockedUntil - Date.now()) / 1000)}초).`, 'error');
+    f.onsubmit = (e) => { e.preventDefault(); if (!isPat) tryUnlock(sec.get()); };
+    const tryUnlock = async (secret) => {
+      if (secret == null) return;
+      if (Date.now() < S.lockedUntil) { sec.reset(); return toast(`잠시 후 다시 시도하세요 (${Math.ceil((S.lockedUntil - Date.now()) / 1000)}초).`, 'error'); }
       const vault = await DB.get(kV());
       try {
         const salt = unb64(vault.salt);
-        const key = await deriveKey(f.pin.value, salt);
+        const key = await deriveKey(secret, salt);
         S.store = ensureStore(await decryptJson(key, vault));
         S.key = key; S.salt = salt; S.failCount = 0;
         S.profile = (await DB.get(kP())) || { owner: cur.owner, createdAt: cur.createdAt };
@@ -399,8 +433,8 @@ function renderLock() {
       } catch {
         S.failCount++;
         if (S.failCount >= 5) { S.lockedUntil = Date.now() + 30000; S.failCount = 0; toast('5회 틀려 30초간 잠깁니다.', 'error'); }
-        else toast(`PIN이 맞지 않습니다 (${S.failCount}/5).`, 'error');
-        f.pin.value = ''; f.pin.focus();
+        else toast(`${isPat ? '패턴' : 'PIN'}이 맞지 않습니다 (${S.failCount}/5).`, 'error');
+        sec.reset(); sec.focus();
       }
     };
     $('#reset-user').onclick = async () => {
@@ -1102,8 +1136,8 @@ function driveCard() {
           <button class="primary" id="drv-take">드라이브 내용 쓰기 (${fmtTime(r.savedAt)} 저장)</button>
           ${Sync.viewOnly() ? '' : `<button id="drv-keep">이 기기 내용으로 드라이브 덮어쓰기 (${fmtTime(S.store.meta.savedAt)} 저장)</button>`}
         </div></div>` : ''}
-      ${Sync.state === 'needpin' ? `<form id="drv-pin" class="inline-form"><label>드라이브 파일을 저장한 기기의 PIN<input name="pin" type="password" inputmode="numeric" required autocomplete="off"></label><button class="primary">확인</button></form>
-        <p class="muted small">확인되면 이 기기의 PIN도 같은 PIN으로 바뀝니다.</p>` : ''}
+      ${Sync.state === 'needpin' ? `<form id="drv-pin" class="inline-form"><div id="sec-host-drv"></div><button class="primary">확인</button></form>
+        <p class="muted small">드라이브 파일을 저장한 기기의 PIN 또는 패턴을 입력하세요. 확인되면 이 기기의 잠금도 같은 방식·같은 비밀로 바뀝니다.</p>` : ''}
       <div class="row"><button id="drv-sync">지금 동기화</button><button class="ghost" id="drv-off">연결 해제</button></div>`;
   }
   return `<section class="card" id="drive-card">
@@ -1122,11 +1156,16 @@ function bindDriveCard() {
   on('#drv-take', () => withDrive(async () => { await Sync.adopt(Sync.remote.doc, Sync.remote.modifiedTime); }));
   on('#drv-keep', () => withDrive(() => Sync.overwriteRemote()));
   const pf = $('#drv-pin');
-  if (pf) pf.onsubmit = async (e) => {
-    e.preventDefault();
-    try { await Sync.adopt(Sync.remote.doc, Sync.remote.modifiedTime, e.target.pin.value); toast('이 기기의 PIN이 드라이브 파일의 PIN과 같아졌습니다.', 'ok'); }
-    catch { toast('PIN이 맞지 않습니다.', 'error'); }
-  };
+  if (pf) {
+    const dsec = mountSecret($('#sec-host-drv'), { type: curLock(), switchable: true });
+    pf.onsubmit = async (e) => {
+      e.preventDefault();
+      const secret = dsec.get();
+      if (!secret) return;
+      try { await Sync.adopt(Sync.remote.doc, Sync.remote.modifiedTime, secret); toast('이 기기의 잠금이 드라이브 파일과 같아졌습니다.', 'ok'); }
+      catch { toast('PIN 또는 패턴이 맞지 않습니다.', 'error'); dsec.reset(); }
+    };
+  }
   const vo = $('#view-only');
   vo.onchange = async () => { S.profile.viewOnly = vo.checked; await DB.set(kP(), S.profile); renderApp(); };
 }
@@ -1169,7 +1208,7 @@ function viewData(main) {
       <h2>백업</h2>
       <p class="muted">백업 파일은 지금 PIN으로 암호화됩니다. 복원할 때 백업한 시점의 PIN이 필요합니다.</p>
       <div class="row"><button id="bk-out">백업 파일 내려받기</button><label class="btn">백업 파일로 복원<input type="file" id="bk-in" accept=".json" hidden></label></div>
-      <form id="bk-pin" class="hidden inline-form"><label>백업 파일의 PIN<input name="pin" type="password" inputmode="numeric" required></label><button class="primary">복원</button></form>
+      <form id="bk-pin" class="hidden inline-form"><div id="sec-host-bk"></div><button class="primary">복원</button></form>
       <h2 class="mt">화면 테마 <span class="muted small">이 기기에만 적용</span></h2>
       <div class="seg theme-seg" id="theme-seg">${Object.entries(THEMES).map(([k, [ic, l]]) => `<button type="button" data-th="${k}" class="${getTheme() === k ? 'on' : ''}">${ic} ${l}</button>`).join('')}</div>
       <h2 class="mt">분석 기준 문구</h2>
@@ -1178,12 +1217,12 @@ function viewData(main) {
         <label>투자 이체 (계좌·분류·내용에 이 문구가 있으면 투자 흐름에 표시)<input name="iv" value="${esc(st.settings.investKeywords.join(', '))}"></label>
         <button>저장</button>
       </form>
-      <h2 class="mt">PIN 변경</h2>
-      <form id="pin-change" class="inline-form">
-        <label>새 PIN<input name="pin" type="password" inputmode="numeric" pattern="\\d{4,8}" required autocomplete="new-password"></label>
-        <label>새 PIN 확인<input name="pin2" type="password" inputmode="numeric" pattern="\\d{4,8}" required autocomplete="new-password"></label>
+      <h2 class="mt">잠금 방식 <span class="muted small">지금: ${curLock() === 'pattern' ? '패턴' : 'PIN'}</span></h2>
+      <form id="pin-change" class="inline-form lock-change">
+        <div id="sec-host-change"></div>
         <button>변경</button>
       </form>
+      <p class="muted small">PIN과 패턴 중 골라 쓸 수 있습니다. 바꾸면 데이터를 새 비밀로 다시 암호화합니다. 패턴(3×3)은 PIN 8자리보다 경우의 수가 적어 보안이 약합니다.</p>
       <h2 class="mt">초기화</h2>
       <div class="row"><button class="danger" id="wipe-tx">거래 내역만 모두 지우기</button><button class="danger" id="wipe-all">이 기기에서 ${esc(st.meta.owner)} 데이터 삭제</button></div>
       <p class="muted small">앱 버전 ${APP_VERSION} · 사용자 ${esc(st.meta.owner)} · 저장 ${st.meta.saveCount}회</p>
@@ -1224,33 +1263,38 @@ function viewData(main) {
     a.click(); URL.revokeObjectURL(a.href);
   };
   let pendingBackup = null;
+  const bkSec = mountSecret($('#sec-host-bk'), { type: curLock(), switchable: true });
   $('#bk-in').onchange = async (e) => {
     try {
       const j = JSON.parse(await e.target.files[0].text());
       if (j.app !== 'jasan-app' || !j.vault) throw new Error();
-      pendingBackup = j; $('#bk-pin').classList.remove('hidden'); $('#bk-pin').pin.focus();
-      toast(`${j.owner}님의 백업 (${new Date(j.exportedAt).toLocaleString('ko-KR')})입니다. 그 시점의 PIN을 입력하세요.`);
+      pendingBackup = j; $('#bk-pin').classList.remove('hidden'); bkSec.focus();
+      toast(`${j.owner}님의 백업 (${new Date(j.exportedAt).toLocaleString('ko-KR')})입니다. 그 시점의 PIN 또는 패턴을 입력하세요.`);
     } catch { toast('셀프자산관리 백업 파일이 아닙니다.', 'error'); }
   };
   $('#bk-pin').onsubmit = async (e) => {
     e.preventDefault();
+    const bsec = bkSec.get();
+    if (!bsec) return;
     try {
-      const data = await decryptJson(await deriveKey(e.target.pin.value, unb64(pendingBackup.vault.salt)), pendingBackup.vault);
+      const data = await decryptJson(await deriveKey(bsec, unb64(pendingBackup.vault.salt)), pendingBackup.vault);
       if (!confirm(`현재 데이터(거래 ${st.transactions.length}건)를 백업 내용(거래 ${data.transactions.length}건)으로 바꿉니다. 계속할까요?`)) return;
       data.meta.owner = st.meta.owner;
       S.store = ensureStore(data); await persist();
       toast('백업에서 복원했습니다.', 'ok'); renderApp();
-    } catch { toast('PIN이 맞지 않거나 파일이 손상되었습니다.', 'error'); }
+    } catch { toast('PIN·패턴이 맞지 않거나 파일이 손상되었습니다.', 'error'); }
   };
+  const chSec = mountSecret($('#sec-host-change'), { type: curLock(), switchable: true, confirm: true, label: '새 PIN', autocomplete: 'new-password' });
   $('#pin-change').onsubmit = async (e) => {
     e.preventDefault();
-    const f = e.target;
-    if (!/^\d{4,8}$/.test(f.pin.value)) return toast('PIN은 숫자 4~8자리입니다.', 'error');
-    if (f.pin.value !== f.pin2.value) return toast('PIN이 서로 다릅니다.', 'error');
+    const secret = chSec.get();
+    if (!secret) return;
     S.salt = crypto.getRandomValues(new Uint8Array(16));
-    S.key = await deriveKey(f.pin.value, S.salt);
-    await persist(); f.reset();
-    toast('PIN을 바꿨습니다. 이전 백업 파일은 이전 PIN으로 복원해야 합니다.', 'ok');
+    S.key = await deriveKey(secret, S.salt);
+    await persist();
+    await setUserLock(lockTypeOf(secret));
+    toast(`${lockTypeOf(secret) === 'pattern' ? '패턴' : 'PIN'}으로 바꿨습니다. 이전 백업 파일은 이전 비밀로 복원해야 합니다.`, 'ok');
+    renderApp();
   };
   $('#wipe-tx').onclick = async () => {
     if (!confirm('거래 내역과 소득 아님 표시, 불러오기 기록을 모두 지웁니다. 계속할까요?')) return;
