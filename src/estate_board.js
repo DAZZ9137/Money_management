@@ -1,0 +1,87 @@
+// ───────── 부동산 · 시세 현황판 (피클AI 등에서 받은 시세 JSON을 암호화 저장소에 보관) ─────────
+// 공개 저장소에는 동·호수·계약금액을 넣지 않기 위해, 코드에는 데이터가 없고 사용자가 붙여 넣은 JSON만 st.estate.board에 저장한다.
+function parseBoardInput(text) {
+  const t = String(text || '');
+  const i = t.indexOf('"as_of"');
+  const s = i >= 0 ? t.lastIndexOf('{', i) : t.indexOf('{');
+  if (s < 0) throw new Error('JSON을 찾지 못했습니다. 안내문 마지막 "앱 연동용 요약 JSON"의 { 부터 } 까지를 붙여 넣으세요.');
+  let depth = 0, end = -1, inStr = false;
+  for (let k = s; k < t.length; k++) {
+    const c = t[k];
+    if (inStr) { if (c === '\\') k++; else if (c === '"') inStr = false; continue; }
+    if (c === '"') inStr = true;
+    else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) { end = k; break; }
+  }
+  if (end < 0) throw new Error('JSON이 중간에 끊겨 있습니다. 닫는 } 까지 모두 복사했는지 확인하세요.');
+  const js = JSON.parse(t.slice(s, end + 1));
+  if (!Array.isArray(js.properties) || !js.properties.length) throw new Error('properties(단지 목록)가 없습니다.');
+  return { as_of: js.as_of || {}, properties: js.properties, savedAt: new Date().toISOString() };
+}
+const bdRange = (r) => (r && r.low != null ? `${man(r.low)} ~ ${man(r.high)}` : '-');
+function bdGauge(lbl, r) {
+  if (!r || r.high == null) return '';
+  const pos = Math.max(0, Math.min(100, ((r.mid - r.low) / ((r.high - r.low) || 1)) * 100));
+  return `<div class="bd-g"><div class="row between"><span class="muted small">${lbl}</span><b>${man(r.mid)}</b></div>
+    <div class="bd-bar"><i style="left:${pos.toFixed(1)}%"></i></div>
+    <div class="row between muted small"><span>하위 ${man(r.low)}</span><span>상위 ${man(r.high)}</span></div></div>`;
+}
+function bdYears(list) {
+  if (!list?.length) return '';
+  const mx = Math.max(...list.map((y) => y.avg));
+  return `<div class="bd-yrs">${list.map((y) => `<div><div class="bd-col" style="height:${Math.max(8, (y.avg / mx) * 70).toFixed(0)}px"></div>
+    <b>${man(y.avg)}</b><span class="muted small">${y.year} · ${y.count}건</span>${y.yoy_pct != null ? `<span class="small ${tone(y.yoy_pct)}">${sPct(y.yoy_pct, 1)}</span>` : '<span class="small">&nbsp;</span>'}</div>`).join('')}</div>`;
+}
+function bdProp(p) {
+  const c = p.my_contract || {}, kb = p.kb_price || {}, lt = p.latest_trade, g = p.gain, L = p.listings || {};
+  const own = p.holding?.startsWith('owned');
+  const rows = [];
+  if (own) {
+    rows.push(['내 매수', `${man(c.purchase_price)} · ${c.balance_date || c.contract_date || ''}${c.co_owned ? ' · 공동명의' : ''}`]);
+    rows.push(['전세 보증금(받음)', `${man(c.jeonse_deposit)}${c.jeonse_previous ? ` (이전 ${man(c.jeonse_previous)})` : ''}`]);
+    if (kb.jeonse?.mid) rows.push(['전세 시세 대비', `${sMan(c.jeonse_deposit - kb.jeonse.mid)} · 시세 기준 전세가율 ${((c.jeonse_deposit / kb.sale.mid) * 100).toFixed(1)}%`]);
+  } else {
+    rows.push(['내 임차 조건', `보증금 ${man(c.deposit)} / 월 ${man(c.monthly_rent)} · ${c.date || ''}`]);
+  }
+  if (lt) rows.push(['최근 실거래', `${man(lt.price)} · ${lt.date}${lt.floor ? ` · ${lt.floor}층` : ''}${lt.type ? ` · ${esc(lt.type)}` : ''}`]);
+  const op = p.official_price;
+  if (op) rows.push(['공시가격', typeof op === 'number' ? man(op) : `${man(op.dong_range[0])} ~ ${man(op.dong_range[1])} (동 범위)`]);
+  if (p.estimated_property_tax) rows.push(['추정 보유세', `${won(p.estimated_property_tax)} (추정)`]);
+  const kbl = L.kb_counts ? `KB 집계 매매 ${L.kb_counts.sale} · 전세 ${L.kb_counts.jeonse} · 월세 ${L.kb_counts.monthly}` : '';
+  const ask = L.asking_mid ? `호가 중간 ${man(L.asking_mid[0])}~${man(L.asking_mid[1])} (최저 ${man(L.asking_low)} · 최고 ${man(L.asking_high)})` : '';
+  return `<section class="card bd">
+    <div class="muted small">${own ? '보유 · 임대 중' : '거주 · 임차'}</div>
+    <h2>${esc(p.name)} ${esc(p.dong)}동 ${esc(p.ho)}호</h2>
+    <p class="muted small">${esc(p.type_code || '')} · 전용 ${p.exclusive_m2}㎡ (${p.pyeong}평) · ${esc(p.address || '')}</p>
+    <div class="bd-big"><span class="muted small">KB 매매 일반가</span><b>${man(kb.sale?.mid)}</b>
+      ${g ? `<span class="${tone(g.vs_kb)}">매수 대비 ${sMan(g.vs_kb)} (${sPct(g.vs_kb_pct, 1)})</span>` : ''}</div>
+    ${bdGauge('KB 매매 시세 구간', kb.sale)}${bdGauge('KB 전세 시세 구간', kb.jeonse)}
+    <h3 class="mini">연평균 매매가 (실거래)</h3>${bdYears(p.yearly_avg_trade)}
+    <h3 class="mini">내 계약 · 시세 · 공시</h3>
+    <div class="bd-kv">${rows.map(([k, v]) => `<div><span class="muted">${k}</span><b>${v}</b></div>`).join('')}</div>
+    <h3 class="mini">현재 매물</h3><p class="small">${[kbl, ask].filter(Boolean).join('<br>') || '-'}</p>
+    ${L.type_111c ? `<p class="small muted">내 타입 실제 매물: 매매 ${L.type_111c.sale.map((x) => man(x.asking)).join(', ') || '없음'} · 전세 ${L.type_111c.jeonse.map((x) => man(x.asking)).join(', ') || '없음'}</p>` : ''}
+    <div class="links">${Object.entries(p.links || {}).map(([k, u]) => `<a class="linkbtn" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${({ naver: '네이버 부동산', kb: 'KB부동산', hogangnono: '호갱노노', butree: '부트리' })[k] || esc(k)}</a>`).join('')}</div>
+  </section>`;
+}
+function viewEstateBoard(el) {
+  const st = S.store, b = st.estate?.board, ro = Sync.viewOnly();
+  const a = b?.as_of || {};
+  const asof = b ? `<p class="muted small">조사 ${esc(a.survey || '-')} · KB 시세 ${esc(a.kb_price || '-')} · 공시가격 ${esc(a.official_price || '-')} · 실거래는 신고 지연(최대 약 50일)이 있을 수 있어요. 투자 판단의 근거가 아닌 참고용입니다.</p>` : '';
+  const tot = b ? (() => {
+    const ownP = b.properties.filter((p) => p.holding?.startsWith('owned'));
+    const v = ownP.reduce((s, p) => s + (p.kb_price?.sale?.mid || 0), 0), cost = ownP.reduce((s, p) => s + (p.my_contract?.purchase_price || 0), 0), dep = ownP.reduce((s, p) => s + (p.my_contract?.jeonse_deposit || 0), 0);
+    return ownP.length ? `<section class="card"><h2>보유 부동산 요약</h2><div class="bd-kv"><div><span class="muted">KB 일반가 합계</span><b>${man(v)}</b></div><div><span class="muted">매수가 합계</span><b>${man(cost)}</b></div><div><span class="muted">평가 차익</span><b class="${tone(v - cost)}">${sMan(v - cost)}</b></div><div><span class="muted">받은 보증금 합계</span><b>${man(dep)}</b></div><div><span class="muted">보증금 빼고 남는 몫</span><b>${man(v - dep)}</b></div></div></section>` : '';
+  })() : '';
+  el.innerHTML = `${asof}${tot}${b ? b.properties.map(bdProp).join('') : '<section class="card"><h2>아직 현황판 데이터가 없습니다</h2><p class="muted">아래에 시세 JSON을 붙여 넣으면 이 화면이 채워집니다.</p></section>'}
+    ${ro ? '' : `<details class="card" ${b ? '' : 'open'}><summary>${b ? '시세 새로 반영하기' : '시세 JSON 붙여 넣기'}</summary>
+      <p class="muted small">받은 안내문 전체를 붙여 넣어도 됩니다. 마지막의 "앱 연동용 요약 JSON" 부분만 찾아 읽습니다. 데이터는 이 앱의 암호화 저장소에만 들어가고 공개 저장소에는 올라가지 않습니다.</p>
+      <textarea id="bd-text" rows="6" placeholder='{"as_of": {...}, "properties": [...]}'></textarea>
+      <div class="row mt-s"><button class="primary" id="bd-save">반영</button>${b ? '<button id="bd-del">현황판 지우기</button>' : ''}</div></details>`}`;
+  if ($('#bd-save')) $('#bd-save').onclick = async () => {
+    try { st.estate ||= { props: [], events: [] }; st.estate.board = parseBoardInput($('#bd-text').value); }
+    catch (e) { return toast(`읽지 못했습니다: ${e.message}`, 'error'); }
+    await persist(); toast(`현황판 반영 · 단지 ${st.estate.board.properties.length}곳`, 'ok'); renderApp();
+  };
+  if ($('#bd-del')) $('#bd-del').onclick = async () => { if (!confirm('현황판 데이터를 지울까요?')) return; delete st.estate.board; await persist(); renderApp(); };
+}

@@ -516,3 +516,17 @@ button.link.more { font-size: 12.5px; }
 .sec-title { margin: 22px 0 8px; font-size: 15px; color: var(--ink2); border-bottom: 1px solid var(--line); padding-bottom: 4px; }
 
 h3.mini { margin: 10px 0 6px; font-size: 13px; color: var(--ink2); font-weight: 600; }
+
+/* 부동산 시세 현황판 */
+.bd h2 { margin: 2px 0 4px; }
+.bd-big { display: grid; gap: 2px; margin: 12px 0; }
+.bd-big b { font-size: 26px; letter-spacing: -.02em; }
+.bd-g { margin: 10px 0; }
+.bd-bar { position: relative; height: 7px; border-radius: 99px; background: var(--line); margin: 7px 0 5px; }
+.bd-bar i { position: absolute; top: 50%; width: 14px; height: 14px; border-radius: 50%; transform: translate(-50%, -50%); background: var(--panel); border: 3px solid var(--accent, #0f766e); }
+.bd-yrs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; align-items: end; text-align: center; }
+.bd-yrs > div { display: grid; gap: 2px; justify-items: center; }
+.bd-col { width: 44px; border-radius: 5px 5px 0 0; background: var(--accent, #0f766e); opacity: .75; }
+.bd-kv { display: grid; gap: 0; }
+.bd-kv > div { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px dashed var(--line); font-size: 13px; }
+.bd-kv > div b { text-align: right; }

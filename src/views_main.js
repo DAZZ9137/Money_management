@@ -300,7 +300,8 @@ function estateProps() {
 }
 function viewEstate(main) {
   const st = S.store;
-  const { cur, el } = tabShell(main, 'estate', '부동산', [['props', '보유 현황'], ['history', '거래 이력'], ['links', '시세 바로가기']]);
+  const { cur, el } = tabShell(main, 'estate', '부동산', [['props', '보유 현황'], ['board', '시세 현황판'], ['history', '거래 이력'], ['links', '시세 바로가기']]);
+  if (cur === 'board') return viewEstateBoard(el);
   const props = estateProps();
   const own = props.filter((p) => !['매도 완료', '임차 보증금', '거주 종료'].includes(p.role));
   const lease = props.filter((p) => p.role === '임차 보증금');
