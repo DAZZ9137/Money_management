@@ -139,7 +139,7 @@ const Sync = {
       this.set('busy', '드라이브에 저장 중…');
       const m = await Drive.meta(d.fileId);
       if (m.trashed) { const e = new Error(); e.code = 'notfound'; throw e; }
-      if (!force && d.lastRemoteTime && m.modifiedTime !== d.lastRemoteTime) {
+      if (!force && (!d.lastRemoteTime || m.modifiedTime !== d.lastRemoteTime)) {  // 기준 시각이 없으면(연결만 하고 선택 전) 드라이브를 덮어쓰지 않는다
         this.remote = { doc: await Drive.download(d.fileId), modifiedTime: m.modifiedTime };
         return this.set('conflict', '다른 기기에서 드라이브 내용이 바뀌었습니다');
       }
@@ -172,7 +172,7 @@ const Sync = {
     const salt = unb64(doc.vault.salt);
     let key = S.key;
     if (b64(salt) !== b64(S.salt)) {
-      if (!pin) { this.remote = { doc, modifiedTime }; this.set('needpin', '드라이브 파일의 PIN을 입력하세요'); if (S.view === 'data') renderApp(); return false; }
+      if (!pin) { this.remote = { doc, modifiedTime }; this.set('needpin', '드라이브 파일의 PIN을 입력하세요'); S.view = 'data'; (S.ui.sub ||= {}).data = 'import'; renderApp(); return false; }
       key = await deriveKey(pin, salt);
     }
     const data = ensureStore(await decryptJson(key, doc.vault));
