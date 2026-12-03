@@ -303,11 +303,18 @@ function investPeriodHtml() {
   const periodPL = w.base && w.end && w.base !== w.end && flowOk && r.months.filter((m) => m > w.base.label && m <= w.end.label).every(inCov)
     ? w.end.value - w.base.value - r.months.filter((m) => m > w.base.label && m <= w.end.label).reduce((s, m) => s + (fl.by[m] || 0), 0) : null;
   const netIn = fl ? r.months.reduce((s, m) => s + (inCov(m) ? fl.by[m] || 0 : 0), 0) : null;
+  const hasPair = !!(w.end && w.base && w.base !== w.end);
+  // 시작 평가 기록이 없어도, 확인된 입금이 있으면 '평가 − 입금'을 잠정 손익으로 보여 준다(증권사 PDF 범위일 때만)
+  const provPL = !hasPair && w.end && flowOk && netIn ? w.end.value - netIn : null;
   return `${periodBar(r, { what: '투자' })}${scopeSeg}
   <section class="kpis">
-    <div class="kpi"><div class="k-label">총투자자산 변화</div><div class="k-val ${tone(w.end && w.base ? w.end.value - w.base.value : null)}">${w.end && w.base && w.base !== w.end ? `${sMan(w.end.value - w.base.value)}원` : '미확보'}</div><span class="delta">${w.base ? `${ym(w.base.label)} ${man(w.base.value)} → ${ym(w.end?.label)} ${man(w.end?.value || 0)}` : '기간 안 평가 기록 없음'}</span></div>
+    ${hasPair ? `<div class="kpi"><div class="k-label">총투자자산 변화</div><div class="k-val ${tone(w.end.value - w.base.value)}">${sMan(w.end.value - w.base.value)}원</div><span class="delta">${ym(w.base.label)} ${man(w.base.value)} → ${ym(w.end.label)} ${man(w.end.value)}</span></div>`
+      : w.end ? `<div class="kpi"><div class="k-label">총투자자산 (${ym(w.end.label)} 평가)</div><div class="k-val">${man(w.end.value)}원</div><span class="delta">기간 시작 평가 기록이 없어 '변화'는 계산하지 못했습니다${netIn ? ` · 확인된 입금 ${sMan(netIn)}원은 아래 카드` : ''}</span></div>`
+      : '<div class="kpi"><div class="k-label">총투자자산 변화</div><div class="k-val">미확보</div><span class="delta">기간 안 평가 기록 없음</span></div>'}
     <div class="kpi"><div class="k-label">${fl?.src.startsWith('편한가계부') ? '투자 이체 합계' : '외부 순입금'}</div><div class="k-val">${netIn == null ? '미확보' : `${sMan(netIn)}원`}</div><span class="delta">${fl ? esc(fl.src) : '입출금 자료 없음'}</span></div>
-    <div class="kpi"><div class="k-label">기간 투자손익 (입금 효과 제외)</div><div class="k-val ${tone(periodPL)}">${periodPL == null ? '미확보' : `${sMan(periodPL)}원`}</div><span class="delta">종료 − 시작 − 순입금${periodPL == null ? (flowOk ? ' · 기간 안 평가 시점이 2개 이상 필요' : ' · 이 범위는 입출금 자료가 없어 계산 안 함') : ` · ${ym(w.base.label)}~${ym(w.end.label)}`}</span></div>
+    ${periodPL != null ? `<div class="kpi"><div class="k-label">기간 투자손익 (입금 효과 제외)</div><div class="k-val ${tone(periodPL)}">${sMan(periodPL)}원</div><span class="delta">종료 − 시작 − 순입금 · ${ym(w.base.label)}~${ym(w.end.label)}</span></div>`
+      : provPL != null ? `<div class="kpi"><div class="k-label">잠정 손익 (평가 − 확인된 입금)</div><div class="k-val ${tone(provPL)}">${sMan(provPL)}원</div><span class="delta">${ym(w.end.label)} 평가 ${man(w.end.value)} − 확인된 입금 ${man(netIn)} · 입금 이전에 있던 자산은 0으로 본 값(${ym(fl.from)}~ 자료)</span></div>`
+      : `<div class="kpi"><div class="k-label">기간 투자손익 (입금 효과 제외)</div><div class="k-val">미확보</div><span class="delta">종료 − 시작 − 순입금${flowOk ? ' · 기간 안 평가 시점이 2개 이상 필요' : ' · 이 범위는 입출금 자료가 없어 계산 안 함'}</span></div>`}
     <div class="kpi"><div class="k-label">실현손익 (증권사 PDF)</div><div class="k-val ${tone(fl?.realized ? sumR : null)}">${fl?.realized ? `${sMan(sumR)}원` : '미확보'}</div><span class="delta">${fl?.realized ? `PDF 반영 ${ym(fl.from)}~${ym(fl.to)}` : '증권사 거래내역 PDF를 넣으면 계산'}</span></div>
   </section>
   <section class="card"><h2>투자자산·원금·순입금 추이 <span class="muted small">선은 왼쪽 축, 막대는 오른쪽 축 · 범례를 눌러 켜고 끄기</span></h2>
