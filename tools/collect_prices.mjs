@@ -68,17 +68,14 @@ IBIT FBTC GBTC ETHA ETHE BITO BITB ARKB
 EWJ EWY EWT EWZ EWG EWU EWC EWA MCHI FXI KWEB INDA INDY VNM EWW ASHR
 IJH IJR MDY VO VB VBR VBK IWF IWD IWB RSP SPLG SPMD SPSM QUAL MTUM USMV VLUE SIZE COWZ CALF AVUV
 SPCX ARM RDDT CRWV CRCL CART RBLX COIN HOOD SOFI PLTR SNOW U NET DDOG CRWD ZS MDB TTD SHOP SE MELI NU UBER LYFT ABNB DASH RIVN LCID IONQ RGTI QBTS SOUN SMCI MSTR`.split(/\s+/).filter(Boolean);
+const NDX = `AAPL MSFT NVDA AMZN META GOOGL GOOG AVGO TSLA COST NFLX AMD PEP ADBE CSCO TMUS QCOM INTU TXN AMGN ISRG CMCSA HON AMAT BKNG VRTX ADP PANW GILD SBUX MU ADI LRCX MELI INTC REGN KLAC MDLZ SNPS CDNS PYPL CTAS MAR CRWD ORLY ASML MRVL CSX PDD ABNB FTNT ROP WDAY CEG ADSK NXPI PCAR CHTR MNST TTD AEP CPRT FANG PAYX ROST KDP ODFL FAST EA BKR DDOG VRSK KHC CTSH EXC GEHC XEL LULU AZN CCEP IDXX CSGP TTWO ZS DXCM ANSS ON CDW BIIB GFS MDB WBD ARM APP PLTR AXON MSTR SHOP TEAM DASH LIN`;
 async function usList() {
-  const set = new Set(US_ETF);
-  for (const [url, rx] of [
-    ['https://en.wikipedia.org/wiki/List_of_S%26P_500_companies', /<td><a[^>]*class="external text"[^>]*>([A-Z.]{1,6})<\/a><\/td>/g],
-    ['https://en.wikipedia.org/wiki/Nasdaq-100', /<td>([A-Z]{1,5})<\/td>/g],
-  ]) {
-    const h = await get(url, 'text');
-    let n = 0;
-    for (const m of (h || '').matchAll(rx)) { set.add(m[1].replace('.', '-')); n++; }
-    console.log('미국 목록', url.split('/').pop(), n);
-  }
+  const set = new Set([...US_ETF, ...NDX.split(/\s+/)]);
+  const csv = await get('https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv', 'text');
+  let n = 0;
+  for (const line of (csv || '').split('\n').slice(1)) { const t = line.split(',')[0]?.trim(); if (/^[A-Z.]{1,6}$/.test(t)) { set.add(t.replace('.', '-')); n++; } }
+  console.log('미국 목록: S&P500', n, '/ 전체', set.size);
+  if (n < 400) throw new Error('S&P500 목록을 받지 못했습니다.');
   return [...set];
 }
 async function usMonthly(sym) {
@@ -106,6 +103,7 @@ async function main() {
   krCodes.forEach((c, i) => { if (krRows[i].some((v) => v != null)) { out.kr[c] = krRows[i]; out.krName[c] = kr.get(c); } });
   us.forEach((s, i) => { if (usRows[i].some((v) => v != null)) out.us[s] = usRows[i]; });
   console.log('저장: 국내', Object.keys(out.kr).length, '미국', Object.keys(out.us).length, '개월', months.length);
+  if (Object.keys(out.us).length < 600) throw new Error('미국 시세가 너무 적게 모였습니다.');
   if (Object.keys(out.kr).length < 500) throw new Error('국내 시세가 너무 적게 모였습니다(접속 차단 의심). 저장하지 않습니다.');
   await writeFile(OUT, JSON.stringify(out));
 }
