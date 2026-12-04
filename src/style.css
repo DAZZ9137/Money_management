@@ -554,3 +554,8 @@ h3.mini { margin: 10px 0 6px; font-size: 13px; color: var(--ink2); font-weight: 
 .calc-tbl tr.total td { font-size: 15px; background: var(--sel); }
 .calc-tbl tr.neg td:not(:first-child) { color: var(--bad); }
 .calc.card p.pad { margin: 0; padding-top: 4px; padding-bottom: 12px; }
+/* 설정: 데이터 흐름 안내 */
+.flow3 { list-style: none; padding: 0; margin: 8px 0 6px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.flow3 li { border: 1px solid var(--line, #ddd); border-radius: 10px; padding: 10px 12px; display: grid; gap: 4px; font-size: 13px; line-height: 1.5; }
+.flow3 li.on { border-color: var(--accent, #1f4d3a); box-shadow: inset 3px 0 0 var(--accent, #1f4d3a); }
+@media (max-width: 760px) { .flow3 { grid-template-columns: 1fr; } }

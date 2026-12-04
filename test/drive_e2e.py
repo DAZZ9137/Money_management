@@ -80,7 +80,7 @@ with sync_playwright() as pw:
     pc.select_option('select[name=owner]', 'LaLa')
     pc.fill('input[name=pin]', '2580'); pc.fill('input[name=pin2]', '2580'); pc.click('button[type=submit]')
     pc.wait_for_selector('#drv-connect'); pc.set_input_files('#file', files); pc.click('#imp-ok'); pc.wait_for_selector('.kpis')
-    pc.click('nav button[data-view=data]'); pc.click('#drv-connect')
+    pc.click('nav button[data-view=data]'); pc.click('.subtabs button[data-sub=drive]'); pc.click('#drv-connect')
     pc.wait_for_selector('.sync.ok')
     print('1) PC 연결:', [v['name'] for v in FS.values()], '| 상태:', pc.inner_text('#sync-line'))
 
@@ -103,9 +103,9 @@ with sync_playwright() as pw:
     ph.wait_for_selector('#drv-connect'); ph.check('#view-only'); ph.wait_for_timeout(800)
     print('3) 폰 조회 전용 시 불러오기 숨김:', ph.locator('#drop').is_hidden())
     ph.click('#drv-connect'); ph.wait_for_selector('#drv-pin')
-    ph.fill('#drv-pin input[name=pin]', '9999'); ph.click('#drv-pin button'); ph.wait_for_timeout(1500)
+    ph.fill('#drv-pin input[name=pin]', '9999'); ph.click('#drv-pin button.primary'); ph.wait_for_timeout(1500)
     print('   틀린 PIN 거부:', ph.locator('#drv-pin').count() == 1)
-    ph.fill('#drv-pin input[name=pin]', '2580'); ph.click('#drv-pin button'); ph.wait_for_selector('.sync.ok')
+    ph.fill('#drv-pin input[name=pin]', '2580'); ph.click('#drv-pin button.primary'); ph.wait_for_selector('.sync.ok')
     print('   폰 최근 달 수입:', kpi(ph))
     ph.screenshot(path=f'{OUT}/phone_home.png', full_page=True)
 

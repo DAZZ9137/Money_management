@@ -104,7 +104,7 @@ with sync_playwright() as pw:
     p.goto(f'http://localhost:{PORT}/index.html')
     p.fill('input[name=pin]', '2580'); p.fill('input[name=pin2]', '2580'); p.click('button[type=submit]')
     # 1) 2025년 ZIP을 손으로 올리면서 기준월을 2025-12로 바꿔 저장(실제로 있었던 실수)
-    p.wait_for_selector('#drop'); p.set_input_files('#file', FILES['bs2025']['path'])
+    p.click('.subtabs button[data-sub=import]'); p.wait_for_selector('#drop'); p.set_input_files('#file', FILES['bs2025']['path'])
     p.wait_for_selector('#bs-pw'); p.fill('#bs-pw input[name=pw]', '4321'); p.check('#bs-pw input[name=keep]'); p.click('#bs-pw button.primary')
     p.wait_for_selector('#bs-month'); p.fill('#bs-month', '2025-12'); p.dispatch_event('#bs-month', 'change'); p.wait_for_selector('#bs-ok')
     check('내보낸 달(2026년 11월)과 다릅니다' in p.inner_text('#ingest .plan'), '1) 기준월을 과거로 바꾸면 미리보기에서 경고')
@@ -116,7 +116,7 @@ with sync_playwright() as pw:
     p.wait_for_function("document.querySelector('#toasts')?.innerText.includes('드라이브에서 반영')", timeout=60000)
     toast = p.inner_text('#toasts').split('\n')[-1]
     check('뱅샐 4개 파일' in toast and '2026년 11월' in toast and '편한가계부 47개월' in toast, f'2) 드라이브 ZIP 4개·가계부 자동 반영: {toast}')
-    facts = p.inner_text('.facts')
+    facts = p.inner_text('#sub > .setpane:nth-child(3) .facts')
     check('1개월' in facts and '2026-11' in facts and '바로잡은 것' not in facts, '   스냅샷 1개(2026-11)로 정리, 잘못 저장한 2025-12는 같은 내보내기라 지움')
     check('438건' in facts and '2023-01 ~ 2026-10' in facts, '   뱅샐 내역 438건, 복원 범위 2023-01 ~ 2026-10')
     p.click('#src-check'); p.wait_for_timeout(1200)
@@ -217,12 +217,12 @@ with sync_playwright() as pw:
         p.keyboard.press('Escape')
     p.click('nav button[data-view=data]'); p.wait_for_selector('.subtabs')
     ds = [b.inner_text() for b in p.locator('.subtabs button').all()]
-    check(ds == ['데이터 가져오기', '데이터 관리', '앱 설정'], '   설정 하위 메뉴: ' + ' / '.join(ds))
+    check(ds == ['① 자료 넣기', '②③ 드라이브 저장·불러오기', '데이터 관리', '앱 설정'], '   설정 하위 메뉴: ' + ' / '.join(ds))
     check(p.locator('#pin-change').is_hidden() and p.locator('#src-check').is_visible(), '   가져오기 화면에는 잠금 설정이 보이지 않음')
     p.click('.subtabs button[data-sub=app]')
     check(p.locator('#pin-change').is_visible() and p.locator('#theme-seg').is_visible() and p.locator('#bk-out').is_hidden(), '   앱 설정 화면: 잠금·테마만 보임')
     p.click('.subtabs button[data-sub=manage]')
-    check(p.locator('#bk-out').is_visible() and p.locator('#kw-form').is_visible() and p.locator('#pin-change').is_hidden(), '   데이터 관리 화면: 백업·분석 기준·점검')
+    check(p.locator('#kw-form').is_visible() and p.locator('#bk-out').is_hidden() and p.locator('#pin-change').is_hidden(), '   데이터 관리 화면: 점검·분석 기준 (백업 파일은 드라이브 탭으로 이동)')
     p.set_viewport_size({'width': 390, 'height': 844})
     p.click('nav button[data-view=invest]'); p.wait_for_selector('.subtabs'); p.click('.subtabs button[data-sub=hold]'); p.wait_for_selector('#hold-card')
     if p.locator('tr[data-detail^="inv-broker"]').count():

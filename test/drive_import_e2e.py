@@ -43,7 +43,7 @@ with sync_playwright() as pw:
     p.on('pageerror', lambda e: errors.append(str(e)))
     p.goto(f'http://localhost:{PORT}/index.html')
     p.fill('input[name=pin]', '2580'); p.fill('input[name=pin2]', '2580'); p.click('button[type=submit]')
-    p.wait_for_selector('#mm-drive'); p.click('#mm-drive'); p.wait_for_selector('#imp-ok')
+    p.click('.subtabs button[data-sub=import]'); p.wait_for_selector('#mm-drive'); p.click('#mm-drive'); p.wait_for_selector('#imp-ok')
     print('1) 편한가계부 백업:', p.inner_text('.preview .tbl tbody').replace('\n', ' | '))
     print('   요청 권한에 읽기 포함:', 'drive.readonly' in p.evaluate('window.__scopes.join(" ")'))
     p.click('#imp-ok'); p.wait_for_selector('.kpis')

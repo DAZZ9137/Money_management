@@ -569,6 +569,11 @@ h3.mini { margin: 10px 0 6px; font-size: 13px; color: var(--ink2); font-weight: 
 .calc-tbl tr.total td { font-size: 15px; background: var(--sel); }
 .calc-tbl tr.neg td:not(:first-child) { color: var(--bad); }
 .calc.card p.pad { margin: 0; padding-top: 4px; padding-bottom: 12px; }
+/* 설정: 데이터 흐름 안내 */
+.flow3 { list-style: none; padding: 0; margin: 8px 0 6px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.flow3 li { border: 1px solid var(--line, #ddd); border-radius: 10px; padding: 10px 12px; display: grid; gap: 4px; font-size: 13px; line-height: 1.5; }
+.flow3 li.on { border-color: var(--accent, #1f4d3a); box-shadow: inset 3px 0 0 var(--accent, #1f4d3a); }
+@media (max-width: 760px) { .flow3 { grid-template-columns: 1fr; } }
 
 </style>
 </head>
@@ -2752,6 +2757,9 @@ const Drive = {
     const r = await this.api(`${UPLOAD}/files?uploadType=multipart&fields=id,modifiedTime`, { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body });
     return r.json();
   },
+  /** 이 앱이 만든 파일의 저장 기록(오래된 것부터) */
+  async revisions(id) { return ((await (await this.api(`${API}/files/${id}/revisions?fields=revisions(id,modifiedTime,size)&pageSize=200`)).json()).revisions || []).map((v) => ({ ...v, size: Number(v.size) || 0 })); },
+  async revisionDoc(id, rev) { return (await this.api(`${API}/files/${id}/revisions/${rev}?alt=media`)).json(); },
   async update(id, obj) {
     const r = await this.api(`${UPLOAD}/files/${id}?uploadType=media&fields=id,modifiedTime`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) });
     return r.json();
@@ -3006,7 +3014,7 @@ const basisNote = (text) => `<p class="muted small basis">${text} ${whyBtn('basi
 
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.15.1';
+const APP_VERSION = '0.16.0';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><g transform="translate(256 256) scale(0.928) translate(-262.5 -296.5)"><rect x="104" y="250" width="80" height="96" rx="18" fill="#f6f5f2" opacity=".55"/><rect x="212" y="176" width="80" height="170" rx="18" fill="#f6f5f2" opacity=".8"/><rect x="320" y="96" width="80" height="250" rx="18" fill="#f6f5f2" opacity="1"/><g transform="rotate(-6 256 384)"><rect x="100.0" y="320.0" width="336" height="164" rx="21.3" fill="#c9962e"/><rect x="88.0" y="302.0" width="336" height="164" rx="21.3" fill="#f2c14e"/><rect x="101.0" y="315.0" width="310" height="138" rx="12.8" fill="none" stroke="#1f4d3a" stroke-opacity=".3" stroke-width="6"/><circle cx="256" cy="384" r="50.8" fill="#1f4d3a"/><g fill="none" stroke="#f2c14e" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="8.1" d="M234.2 364.7 L245.1 403.3 L256.0 372.8 L266.9 403.3 L277.8 364.7"/><path stroke-width="5.0" d="M227.3 379.0 H284.7 M227.3 389.0 H284.7"/></g><circle cx="135.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/><circle cx="377.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/></g></g></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -3117,6 +3125,24 @@ async function persist() {
 }
 
 // ───────── 드라이브 동기화 ─────────
+// 흐름: ① 자료 넣기(원본 파일 → 이 기기) ② 드라이브에 저장(이 기기 → DAZZ.json, 자동) ③ 불러오기(DAZZ.json → 다른 기기)
+const COUNT_LABEL = { tx: '가계부 거래', snaps: '뱅샐 자산 스냅샷', ledger: '뱅샐 내역', props: '부동산', events: '부동산 거래 이력', broker: '증권사 거래' };
+function storeCounts(st) {
+  return { tx: st?.transactions?.length || 0, snaps: st?.snapshots?.length || 0, ledger: st?.bsLedger?.length || 0, props: st?.estate?.props?.length || 0, events: st?.estate?.events?.length || 0, broker: st?.broker?.rows?.length || 0 };
+}
+/** 드라이브에 있던 자료가 이 기기에는 없거나 크게 줄어든 항목 */
+function lostParts(local, remote) {
+  if (!remote) return [];
+  return Object.keys(COUNT_LABEL).filter((k) => (remote[k] || 0) > 0 && (local[k] || 0) < remote[k] * 0.8);
+}
+function countsTable(local, remote) {
+  const keys = Object.keys(COUNT_LABEL).filter((k) => (local?.[k] || 0) || (remote?.[k] || 0));
+  if (!keys.length) return '';
+  return `<table class="tbl num small mt-s"><thead><tr><th>자료</th><th class="r">이 기기</th><th class="r">드라이브</th></tr></thead><tbody>${keys.map((k) => {
+    const l = local?.[k] || 0, r = remote ? remote[k] || 0 : null, bad = r != null && r > 0 && l < r * 0.8;
+    return `<tr><td>${COUNT_LABEL[k]}</td><td class="r ${bad ? 'neg' : ''}">${nf.format(l)}</td><td class="r">${r == null ? '-' : nf.format(r)}</td></tr>`;
+  }).join('')}</tbody></table>`;
+}
 const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '-');
 const Sync = {
   state: 'off', msg: '', remote: null,
@@ -3125,7 +3151,7 @@ const Sync = {
   async saveProfile() { await DB.set(kP(), S.profile); },
   set(state, msg = '') { this.state = state; this.msg = msg; const el = $('#sync-line'); if (el) el.outerHTML = syncLine(); bindSyncLine(); },
   async envelope() {
-    return { app: 'jasan-app', kind: 'drive', owner: S.store.meta.owner, savedAt: S.store.meta.savedAt, vault: await encryptJson(S.key, S.salt, S.store) };
+    return { app: 'jasan-app', kind: 'drive', owner: S.store.meta.owner, savedAt: S.store.meta.savedAt, counts: storeCounts(S.store), vault: await encryptJson(S.key, S.salt, S.store) };
   },
   fail(e) {
     if (e.code === 'auth') this.set('login', '구글 로그인이 필요합니다');
@@ -3136,6 +3162,7 @@ const Sync = {
     if (!this.connected() || this.viewOnly()) return;
     S.profile.drive.dirty = true;
     await this.saveProfile();
+    if (['needpin', 'choose', 'conflict'].includes(this.state)) return;  // 드라이브 내용을 아직 받지 않았으면 덮어쓰지 않는다
     if (!Drive.hasToken()) return this.set('pending', '드라이브에 아직 저장되지 않았습니다');
     await this.push();
   },
@@ -3149,8 +3176,13 @@ const Sync = {
         this.remote = { doc: await Drive.download(d.fileId), modifiedTime: m.modifiedTime };
         return this.set('conflict', '다른 기기에서 드라이브 내용이 바뀌었습니다');
       }
+      const lost = force ? [] : lostParts(storeCounts(S.store), d.remoteCounts);
+      if (lost.length) {
+        this.remote = { doc: await Drive.download(d.fileId), modifiedTime: m.modifiedTime };
+        return this.set('conflict', `이 기기에는 ${lost.map((k) => COUNT_LABEL[k]).join('·')}이(가) 드라이브보다 적습니다. 드라이브를 덮어쓰기 전에 확인하세요`);
+      }
       const r = await Drive.update(d.fileId, await this.envelope());
-      Object.assign(d, { lastRemoteTime: r.modifiedTime, dirty: false, lastSync: new Date().toISOString() });
+      Object.assign(d, { lastRemoteTime: r.modifiedTime, dirty: false, lastSync: new Date().toISOString(), remoteCounts: storeCounts(S.store) });
       await this.saveProfile();
       this.remote = null;
       this.set('ok');
@@ -3178,7 +3210,7 @@ const Sync = {
     const salt = unb64(doc.vault.salt);
     let key = S.key;
     if (b64(salt) !== b64(S.salt)) {
-      if (!pin) { this.remote = { doc, modifiedTime }; this.set('needpin', '드라이브 파일의 PIN을 입력하세요'); S.view = 'data'; (S.ui.sub ||= {}).data = 'import'; renderApp(); return false; }
+      if (!pin) { this.remote = { doc, modifiedTime }; this.set('needpin', '드라이브 파일의 PIN을 입력하세요'); S.view = 'data'; (S.ui.sub ||= {}).data = 'drive'; renderApp(); return false; }
       key = await deriveKey(pin, salt);
     }
     const data = ensureStore(await decryptJson(key, doc.vault));
@@ -3188,7 +3220,7 @@ const Sync = {
     S.store = data; S.key = key; S.salt = salt;
     if (pin) await setUserLock(lockTypeOf(pin));
     await DB.set(kV(), await encryptJson(S.key, S.salt, S.store));
-    Object.assign(S.profile.drive, { lastRemoteTime: modifiedTime, dirty: false, lastSync: new Date().toISOString() });
+    Object.assign(S.profile.drive, { lastRemoteTime: modifiedTime, dirty: false, lastSync: new Date().toISOString(), remoteCounts: storeCounts(data) });
     await this.saveProfile();
     this.remote = null;
     this.state = 'ok'; this.msg = '';
@@ -3218,6 +3250,28 @@ const Sync = {
     if (!S.store.transactions.length) return this.adopt(doc, f.modifiedTime);
     this.remote = { doc, modifiedTime: f.modifiedTime };
     this.state = 'choose'; this.msg = '드라이브에 이미 데이터가 있습니다. 어느 쪽을 쓸지 고르세요'; renderApp();
+  },
+  /** 드라이브 저장 기록(이전 버전)으로 되돌리기. PIN은 지금 것을 그대로 쓰고, 되돌린 내용을 드라이브에 새로 저장한다. */
+  async restoreDoc(doc, pin) {
+    if (!doc?.vault) throw new Error('저장본 형식이 올바르지 않습니다.');
+    const salt = unb64(doc.vault.salt);
+    let key = S.key;
+    if (b64(salt) !== b64(S.salt)) {
+      if (!pin) { this.remote = { doc, restore: true }; this.set('needpin', '이 저장본을 만들 때의 PIN을 입력하세요'); renderApp(); return false; }
+      key = await deriveKey(pin, salt);
+    }
+    const data = ensureStore(await decryptJson(key, doc.vault));
+    const c = storeCounts(data);
+    if (!confirm(`이 저장본(${fmtTime(doc.savedAt)})으로 되돌립니다.\n${Object.keys(COUNT_LABEL).filter((k) => c[k]).map((k) => `${COUNT_LABEL[k]} ${nf.format(c[k])}`).join(' · ') || '자료 없음'}\n\n지금 화면의 내용은 이 저장본으로 바뀌고, 드라이브에도 새로 저장됩니다. 계속할까요?`)) { this.remote = null; this.state = 'ok'; renderApp(); return false; }
+    data.meta.owner = S.store.meta.owner;
+    S.store = data;
+    S.store.meta.savedAt = new Date().toISOString();
+    await DB.set(kV(), await encryptJson(S.key, S.salt, S.store));
+    this.remote = null; this.state = 'ok';
+    if (this.connected() && !this.viewOnly()) await this.push({ force: true });
+    renderApp();
+    toast('저장본으로 되돌렸습니다.', 'ok');
+    return true;
   },
   async overwriteRemote() { await this.push({ force: true }); renderApp(); },
   async disconnect() { S.profile.drive = null; await this.saveProfile(); Drive.dropToken(); this.state = 'off'; this.remote = null; renderApp(); },
@@ -3258,15 +3312,15 @@ async function otherUserWithEmail(email) {
 function syncLine() {
   if (!Sync.connected() && Sync.state === 'off') return '<div id="sync-line" class="sync off small" title="구글드라이브 연결 안 됨"><span class="dot"></span><span class="sync-label">드라이브 미연결</span></div>';
   const d = S.profile?.drive || {};
-  const label = { ok: `동기화됨 ${fmtTime(d.lastSync)}`, busy: Sync.msg, pending: '저장 대기', login: '로그인 필요', conflict: '내용 다름', choose: '데이터 선택 필요', needpin: 'PIN 확인 필요', error: '드라이브 오류' }[Sync.state] || '드라이브';
-  const btn = { pending: '지금 저장', login: '로그인', conflict: '확인', choose: '확인', needpin: '확인', error: '다시 시도', ok: '동기화' }[Sync.state];
+  const label = { ok: `드라이브 저장됨 ${fmtTime(d.lastSync)}`, busy: Sync.msg, pending: '드라이브 저장 안 됨', login: '구글 로그인 필요', conflict: '드라이브와 내용 다름', choose: '불러올지 선택 필요', needpin: 'PIN 확인 필요', error: '드라이브 오류' }[Sync.state] || '드라이브';
+  const btn = { pending: '지금 저장', login: '로그인', conflict: '확인', choose: '확인', needpin: '확인', error: '다시 시도', ok: '새로 확인' }[Sync.state];
   return `<div id="sync-line" class="sync ${Sync.state} small" title="구글드라이브: ${esc(Sync.msg || label)}"><span class="dot"></span><span class="sync-label">${esc(label)}</span>${btn ? `<button class="link" id="sync-btn">${btn}</button>` : ''}</div>`;
 }
 function bindSyncLine() {
   const b = $('#sync-btn');
   if (!b) return;
   b.onclick = () => {
-    if (['conflict', 'choose', 'needpin'].includes(Sync.state) || !Sync.connected()) { S.view = 'data'; (S.ui.sub ||= {}).data = 'import'; return renderApp(); }
+    if (['conflict', 'choose', 'needpin'].includes(Sync.state) || !Sync.connected()) { S.view = 'data'; (S.ui.sub ||= {}).data = 'drive'; return renderApp(); }
     syncNow();
   };
 }
@@ -3400,9 +3454,9 @@ function renderLock() {
       Drive.useUser(id, null);
       await DB.set(kP(), S.profile);
       await persist();
-      S.lockMode = 'unlock'; S.view = 'data'; (S.ui.sub ||= {}).data = 'import';
+      S.lockMode = 'unlock'; S.view = 'data'; (S.ui.sub ||= {}).data = 'drive';
       renderApp();
-      toast(`${owner} 사용자를 만들었습니다. 엑셀을 불러오거나 백업·드라이브에서 가져오세요.`, 'ok');
+      toast(`${owner} 사용자를 만들었습니다. 예전에 쓰던 데이터가 드라이브에 있으면 먼저 드라이브를 연결해 불러오세요.`, 'ok');
     };
   } else {
     $('.users').onclick = (e) => {
@@ -3878,6 +3932,8 @@ function syncNow() {
 /** 드라이브에서 마지막 반영 이후 새로 올라온 편한가계부 백업·뱅샐 ZIP을 찾아 바로 반영 */
 async function checkDriveSources({ quiet = false } = {}) {
   const st = S.store, pr = S.profile;
+  // 드라이브 내용을 아직 받지 않았으면(PIN 확인·선택 대기) 원본 자동 반영을 하지 않는다: 반영 후 저장이 드라이브를 덮어쓰는 사고 방지
+  if (['needpin', 'choose', 'conflict'].includes(Sync.state)) return;
   pr.applied ||= {};
   const done = [];
   try {
@@ -3977,20 +4033,20 @@ function ingestCard() {
     </div>` : '';
   const brHtml = brokerPendingHtml();
   return `<section class="card ${Sync.viewOnly() ? 'hidden' : ''}" id="ingest">
-    <h2>데이터 넣기 <span class="muted small">매달 한 번</span></h2>
+    <h2>① 자료 넣기 <span class="muted small">매달 한 번 · 원본 파일 → 이 기기</span></h2>
     <div class="ingest-grid">
       <div class="src">
-        <h3>① 편한가계부 <span class="muted small">수입·지출</span></h3>
+        <h3>가. 편한가계부 <span class="muted small">수입·지출</span></h3>
         <p class="muted small">편한가계부에서 <b>구글드라이브 백업</b>을 한 뒤 아래 버튼을 누르면, 드라이브에서 가장 최근 백업(.mmbak)을 찾아 전체 기간을 반영합니다.</p>
         <div class="row"><button class="primary" id="mm-drive">드라이브에서 최신 백업 가져오기</button></div>${last(pr.lastMm)}
       </div>
       <div class="src">
-        <h3>② 뱅크샐러드 <span class="muted small">잔액·증권·대출</span></h3>
+        <h3>나. 뱅크샐러드 <span class="muted small">잔액·증권·대출</span></h3>
         <p class="muted small">뱅크샐러드 <b>설정 → 데이터 내보내기 → 파일로 받기</b>로 받은 ZIP을 구글드라이브에 저장해 두면 버튼으로, 아니면 아래에 끌어다 놓으세요. 잔액은 기간과 상관없이 <b>내보낸 날</b> 값이 저장됩니다. <b>과거 연도 파일</b>도 같은 폴더에 두면 가계부 내역으로 과거 월말 잔액을 복원합니다('드라이브 새 파일 확인·반영'이 모두 읽습니다).</p>
         <div class="row"><button id="bs-drive">드라이브에서 최신 파일 가져오기</button></div>${last(pr.lastBs)}
       </div>
       <div class="src">
-        <h3>③ 증권사 거래내역 PDF <span class="muted small">매매·실현손익</span></h3>
+        <h3>다. 증권사 거래내역 PDF <span class="muted small">매매·실현손익</span></h3>
         <p class="muted small">월초에 증권사에서 <b>지난달 거래내역 PDF</b>(키움: 잔고 및 거래 명세서 / 미래에셋: 거래내역서)를 받아 <b>셀프자산관리 폴더</b> 또는 편한가계부 백업·뱅샐 파일이 있는 폴더에 올리세요. 비밀번호는 앱에서 한 번 입력하면 기억합니다.</p>
         <div class="row"><button id="pdf-drive">드라이브에서 새 PDF 가져오기</button></div>${st.broker.files.length ? `<span class="muted small">반영된 파일 ${st.broker.files.length}개 · 마지막 ${esc(st.broker.files.reduce((m, f) => (f.at > m.at ? f : m)).name)}</span>` : ''}
       </div>
@@ -4002,7 +4058,7 @@ function ingestCard() {
     </label>
     ${bsHtml}${txHtml}${brHtml}
     <div class="row mt-s"><button id="src-check">드라이브 새 파일 확인·반영</button>
-      <label class="check inline"><input type="checkbox" id="auto-src" ${pr.autoSources !== false ? 'checked' : ''}> 동기화할 때 드라이브의 새 편한가계부 백업·뱅샐·증권사 PDF를 자동 반영</label></div>
+      <label class="check inline"><input type="checkbox" id="auto-src" ${pr.autoSources !== false ? 'checked' : ''}> 드라이브와 맞출 때 드라이브에 올라온 새 편한가계부 백업·뱅샐·증권사 PDF를 자동 반영</label></div>
     ${st.settings.pdfPassword ? '<p class="muted small">증권사 PDF 비밀번호를 기억하고 있습니다(PIN으로 암호화 보관). <button class="link" id="pdf-forget">잊기</button></p>' : ''}
     ${st.settings.bsPassword ? '<p class="muted small">뱅크샐러드 비밀번호를 기억하고 있습니다(자동 반영에 사용). <button class="link" id="bs-forget">잊기</button></p>' : '<p class="muted small">자동 반영하려면 뱅샐 파일을 한 번 열 때 "비밀번호 기억"을 체크하세요.</p>'}
   </section>`;
@@ -4133,6 +4189,18 @@ function bindIngest() {
   };
 }
 
+function flowGuide(cur) {
+  const on = (k) => (cur === k ? 'on' : '');
+  return `<section class="card flow-guide">
+    <h2>데이터는 이렇게 움직입니다</h2>
+    <ol class="flow3">
+      <li class="${on('import')}"><b>① 자료 넣기</b><span>편한가계부·뱅크샐러드·증권사 PDF 같은 <b>원본 파일</b>을 읽어 이 기기 안에서 정리합니다. 원본 파일은 바뀌지 않습니다.</span></li>
+      <li class="${on('drive')}"><b>② 드라이브에 저장 (백업)</b><span>정리된 결과와 직접 입력한 내용(부동산·기타 등)을 PIN으로 잠가 드라이브의 <b>${esc(S.store.meta.owner)}.json</b> 한 파일에 <b>자동</b>으로 저장합니다.</span></li>
+      <li class="${on('drive')}"><b>③ 다른 기기에서 불러오기</b><span>폰·다른 PC에서 같은 구글 계정으로 연결하고 같은 PIN을 넣으면 ②의 파일을 그대로 받아옵니다. 원본 자료를 다시 넣을 필요가 없습니다.</span></li>
+    </ol>
+    <p class="small warn">새 기기·브라우저 기록 삭제 후에는 <b>③ 불러오기를 먼저</b> 하세요. 자료부터 넣으면 드라이브의 예전 내용과 엇갈릴 수 있습니다(이 경우 앱이 저장을 멈추고 묻습니다).</p>
+  </section>`;
+}
 function driveCard() {
   const d = S.profile?.drive;
   const cid = Drive.clientId();
@@ -4142,26 +4210,48 @@ function driveCard() {
     body = `<p class="muted">구글 클라우드에서 만든 OAuth 클라이언트 ID가 필요합니다. 관리자가 한 번만 설정하면 됩니다.</p>
       <form id="cid-form" class="inline-form"><label>OAuth 클라이언트 ID<input name="cid" placeholder="xxxx.apps.googleusercontent.com" required></label><button>저장</button></form>`;
   } else if (!d?.fileId) {
-    body = `<p class="muted">PC에서 저장한 내용을 폰에서 볼 수 있게 구글드라이브의 <b>${DRIVE_FOLDER}/${esc(S.store.meta.owner)}.json</b> 파일에 보관합니다. 파일은 PIN으로 암호화되어 구글도 내용을 볼 수 없습니다.</p>
-      <div class="row"><button class="primary" id="drv-connect">구글드라이브 연결</button></div>`;
+    body = `<p>구글 계정으로 연결하면,</p>
+      <ul class="facts"><li>드라이브에 <b>${esc(S.store.meta.owner)}.json</b>이 <b>이미 있으면</b> → 그 내용을 이 기기로 불러옵니다(③). 저장할 때의 PIN을 묻습니다.</li>
+      <li><b>없으면</b> → 이 기기 내용으로 새로 만들고, 이후 바뀔 때마다 자동 저장합니다(②).</li></ul>
+      <div class="row"><button class="primary" id="drv-connect">구글드라이브 연결</button></div>
+      <p class="muted small">파일은 PIN으로 암호화되어 구글도 내용을 볼 수 없습니다.</p>`;
   } else {
+    const st = { ok: '드라이브와 같음', busy: Sync.msg, pending: '드라이브에 아직 저장 안 됨', login: '구글 로그인 필요', conflict: '드라이브와 내용이 다름', choose: '불러올지 선택 필요', needpin: 'PIN 확인 필요', error: Sync.msg }[Sync.state] || '-';
     body = `<ul class="facts">
-        <li>파일: <b>${esc(d.fileName)}</b> <span class="muted">(처음 만든 위치: ${DRIVE_FOLDER} 폴더 · 드라이브 안에서 옮겨도 됩니다)</span></li>
-        <li>상태: <b>${esc({ ok: '동기화됨', busy: Sync.msg, pending: '저장 대기', login: '로그인 필요', conflict: '내용이 다름', choose: '데이터 선택 필요', needpin: 'PIN 확인 필요', error: Sync.msg }[Sync.state] || '-')}</b> · 마지막 동기화 ${fmtTime(d.lastSync)}</li>
+        <li>드라이브 파일: <b>${esc(d.fileName)}</b> <span class="muted">(${esc(d.email || '')})</span></li>
+        <li>지금 상태: <b>${esc(st)}</b> · 마지막 확인 ${fmtTime(d.lastSync)}</li>
+        <li>이 기기 역할: ${Sync.viewOnly() ? '<b>조회 전용</b> — 드라이브 내용을 받아 보기만 합니다(③)' : '<b>저장하는 기기</b> — 바꾼 내용이 바로 드라이브에 저장됩니다(②)'}</li>
       </ul>
       ${['conflict', 'choose'].includes(Sync.state) && r ? `<div class="choose">
-        <p>${esc(Sync.msg)}. 어느 쪽 내용을 남길까요?</p>
+        <p><b>${esc(Sync.msg)}.</b> 어느 쪽을 남길지 고르세요. 잘 모르겠으면 <b>드라이브 내용 불러오기</b>가 안전합니다.</p>
+        ${countsTable(storeCounts(S.store), r.counts || null)}
+        ${r.counts ? '' : '<p class="muted small">이 드라이브 파일은 예전 형식이라 건수를 미리 볼 수 없습니다. 불러오면 확인할 수 있습니다.</p>'}
         <div class="row">
-          <button class="primary" id="drv-take">드라이브 내용 쓰기 (${fmtTime(r.savedAt)} 저장)</button>
-          ${Sync.viewOnly() ? '' : `<button id="drv-keep">이 기기 내용으로 드라이브 덮어쓰기 (${fmtTime(S.store.meta.savedAt)} 저장)</button>`}
+          <button class="primary" id="drv-take">드라이브 내용 불러오기 (${fmtTime(r.savedAt)} 저장)</button>
+          ${Sync.viewOnly() ? '' : `<button class="danger" id="drv-keep">이 기기 내용으로 드라이브 덮어쓰기</button>`}
         </div></div>` : ''}
-      ${Sync.state === 'needpin' ? `<form id="drv-pin" class="inline-form"><div id="sec-host-drv"></div><button class="primary">확인</button></form>
-        <p class="muted small">드라이브 파일을 저장한 기기의 PIN 또는 패턴을 입력하세요. 확인되면 이 기기의 잠금도 같은 방식·같은 비밀로 바뀝니다.</p>` : ''}
-      <div class="row"><button id="drv-sync">지금 동기화</button><button class="ghost" id="drv-off">연결 해제</button></div>`;
+      ${Sync.state === 'needpin' ? `<div class="choose"><p><b>${Sync.remote?.restore ? '이 저장본을 만들 때의 PIN' : '드라이브 파일을 저장했던 PIN'}</b>을 입력하세요. 이 기기에서 새로 만든 PIN과 다를 수 있습니다.</p>
+        <form id="drv-pin" class="inline-form"><div id="sec-host-drv"></div><button class="primary">확인</button></form>
+        <p class="muted small">${Sync.remote?.restore ? '되돌린 뒤에도 이 기기의 PIN은 그대로입니다.' : '확인되면 이 기기의 잠금도 같은 PIN으로 바뀝니다.'} 확인 전까지는 드라이브에 저장하지 않습니다.</p></div>` : ''}
+      <div class="row"><button id="drv-sync">지금 드라이브와 맞추기</button><button class="ghost" id="drv-off">연결 해제</button></div>
+      <p class="muted small">'맞추기'는 이 기기에서 바꾼 게 있으면 저장하고, 다른 기기가 저장한 게 있으면 불러옵니다. 둘 다 바뀌었으면 고르게 합니다.</p>`;
   }
   return `<section class="card" id="drive-card">
-    <h2>구글드라이브 동기화</h2>${body}
-    <label class="check"><input type="checkbox" id="view-only" ${Sync.viewOnly() ? 'checked' : ''}> 이 기기는 조회 전용 (폰 권장: 불러오기·수정 없이 드라이브 내용만 봅니다)</label>
+    <h2>② 드라이브에 저장 · ③ 불러오기</h2>${body}
+    <label class="check"><input type="checkbox" id="view-only" ${Sync.viewOnly() ? 'checked' : ''}> 이 기기는 조회 전용 (폰 권장: 드라이브 내용을 받아 보기만 하고, 이 기기에서 저장하지 않습니다)</label>
+  </section>`;
+}
+function revisionsCard() {
+  const d = S.profile?.drive;
+  if (!d?.fileId) return '';
+  const R = S.ui.revs;
+  return `<section class="card" id="rev-card">
+    <h2>예전 저장본으로 되돌리기</h2>
+    <p class="muted">드라이브는 ${esc(d.fileName)}을 저장할 때마다 이전 내용을 따로 보관합니다(보통 30일). 잘못 덮어썼다면 여기서 그 전 시점으로 되돌릴 수 있습니다.</p>
+    <div class="row"><button id="rev-load">${R ? '목록 새로 고침' : '저장 기록 보기'}</button></div>
+    ${R?.err ? `<p class="warn small">${esc(R.err)}</p>` : ''}
+    ${R?.list ? `<div class="scroll mt-s"><table class="tbl small"><thead><tr><th>저장 시각</th><th class="r">크기</th><th></th></tr></thead><tbody>${R.list.map((v, i) => `<tr><td class="nowrap">${esc(new Date(v.modifiedTime).toLocaleString('ko-KR'))}${i === 0 ? ' <span class="pill">현재</span>' : ''}</td><td class="r">${v.size ? `${(v.size / 1048576).toFixed(2)}MB` : '-'}</td><td>${i === 0 ? '' : `<button class="link" data-rev="${esc(v.id)}">이 시점으로 되돌리기</button>`}</td></tr>`).join('')}</tbody></table></div>
+      <p class="muted small">크기가 갑자기 작아진 시점이 있다면 그 직전 저장본이 온전한 내용일 가능성이 높습니다.</p>` : ''}
   </section>`;
 }
 function bindDriveCard() {
@@ -4181,10 +4271,27 @@ function bindDriveCard() {
       e.preventDefault();
       const secret = dsec.get();
       if (!secret) return;
-      try { await Sync.adopt(Sync.remote.doc, Sync.remote.modifiedTime, secret); toast('이 기기의 잠금이 드라이브 파일과 같아졌습니다.', 'ok'); }
+      try {
+        if (Sync.remote?.restore) await Sync.restoreDoc(Sync.remote.doc, secret);
+        else { await Sync.adopt(Sync.remote.doc, Sync.remote.modifiedTime, secret); toast('이 기기의 잠금이 드라이브 파일과 같아졌습니다.', 'ok'); }
+      }
       catch { toast('PIN 또는 패턴이 맞지 않습니다.', 'error'); dsec.reset(); }
     };
   }
+  on('#rev-load', () => withDrive(async () => {
+    try {
+      const list = await Drive.revisions(S.profile.drive.fileId);
+      S.ui.revs = { list: list.reverse().slice(0, 40) };
+    } catch (e) { S.ui.revs = { err: `저장 기록을 읽지 못했습니다: ${e.message}` }; }
+    renderApp();
+  }));
+  const rc = $('#rev-card');
+  if (rc) rc.onclick = (e) => {
+    const id = e.target.dataset?.rev; if (!id) return;
+    withDrive(async () => { await Sync.restoreDoc(await Drive.revisionDoc(S.profile.drive.fileId, id)); });
+  };
+  const gd = $('#go-drive');
+  if (gd) gd.onclick = () => { (S.ui.sub ||= {}).data = 'drive'; renderApp(); };
   const vo = $('#view-only');
   vo.onchange = async () => { S.profile.viewOnly = vo.checked; await DB.set(kP(), S.profile); renderApp(); };
 }
@@ -4193,11 +4300,16 @@ function viewData(main) {
   const st = S.store;
   const dc = dataCheck(st.transactions);
   const p = S.pendingImport;
-  const D = tabShell(main, 'data', '설정', [['import', '데이터 가져오기'], ['manage', '데이터 관리'], ['app', '앱 설정']],
-    '데이터 가져오기 = 파일·드라이브에서 넣기 · 데이터 관리 = 보정·점검·백업·분석 기준 · 앱 설정 = 잠금·화면·초기화');
+  const D = tabShell(main, 'data', '설정', [['import', '① 자료 넣기'], ['drive', '②③ 드라이브 저장·불러오기'], ['manage', '데이터 관리'], ['app', '앱 설정']],
+    '① 원본 파일을 읽어 정리 → ② 결과를 드라이브에 자동 저장 → ③ 다른 기기에서 그 결과를 불러오기');
+  const empty = !st.transactions.length && !st.snapshots.length && !(st.estate?.props || []).length;
+  const firstWarn = !Sync.viewOnly() && (empty && !Sync.connected() || ['needpin', 'choose', 'conflict'].includes(Sync.state))
+    ? `<section class="card warn-box"><h2>잠깐, 먼저 확인하세요</h2><p>${Sync.state === 'needpin' ? '드라이브 파일의 PIN 확인이 끝나지 않았습니다. 지금 자료를 넣어도 드라이브에는 저장되지 않습니다.' : ['choose', 'conflict'].includes(Sync.state) ? '이 기기와 드라이브 중 어느 쪽을 남길지 아직 고르지 않았습니다.' : '예전에 쓰던 데이터가 드라이브에 있다면, 자료를 넣기 전에 먼저 드라이브를 연결해 불러오세요.'}</p>
+      <div class="row"><button class="primary" id="go-drive">②③ 드라이브 저장·불러오기로 가기</button></div></section>` : '';
   const pn = (k, h) => `<div class="setpane ${D.cur === k ? '' : 'hidden'}">${h}</div>`;
   D.el.innerHTML = pn('import', `
-  ${driveCard()}
+  ${flowGuide('import')}
+  ${firstWarn}
   ${ingestCard()}
   <section class="card ${Sync.viewOnly() ? 'hidden' : ''}">
     <h2>자산현황(평가액) 시트 불러오기 <span class="muted small">과거 기록용 · 선택</span></h2>
@@ -4207,6 +4319,16 @@ function viewData(main) {
     ${S.pendingVal ? (S.pendingVal.ok ? `<ul class="plan"><li>탭 <b>${esc(S.pendingVal.sheet)}</b> · 평가일 ${esc(S.pendingVal.dates.join(', '))}</li><li>${S.pendingVal.records.length}행 (세부 내역 ${S.pendingVal.records.filter((r) => r.detail).length}행 포함)</li></ul>
       <div class="row"><button class="primary" id="val-ok">저장</button><button class="ghost" id="val-cancel">취소</button></div>` : `<p class="neg">${esc(S.pendingVal.error)} 다른 탭을 골라 보세요.</p>`) : ''}
     ${st.valuations.length ? `<p class="muted small">보관 중: 평가일 ${esc([...new Set(st.valuations.map((v) => v.date))].sort().join(', '))} · ${st.valuations.length}행</p>` : ''}
+  </section>
+`) + pn('drive', `
+  ${flowGuide('drive')}
+  ${driveCard()}
+  ${revisionsCard()}
+  <section class="card">
+    <h2>파일로 따로 보관 <span class="muted small">선택</span></h2>
+    <p class="muted">드라이브와 별도로 지금 상태를 파일 하나로 내려받아 둘 수 있습니다. 드라이브에서 내려받은 ${esc(st.meta.owner)}.json(예전 저장본 포함)도 여기서 복원할 수 있습니다. 복원할 때는 그 파일을 만든 시점의 PIN이 필요합니다.</p>
+    <div class="row"><button id="bk-out">백업 파일 내려받기</button><label class="btn">백업 파일로 복원<input type="file" id="bk-in" accept=".json" hidden></label></div>
+    <form id="bk-pin" class="hidden inline-form"><div id="sec-host-bk"></div><button class="primary">복원</button></form>
   </section>
 `) + pn('manage', `
   ${st.snapshots.length ? accountsCard(snapSummaries().at(-1).sum) : ''}
@@ -4227,11 +4349,7 @@ function viewData(main) {
       ${st.imports.length ? `<table class="tbl"><thead><tr><th>일시</th><th>파일</th><th>월</th><th class="r">거래</th></tr></thead><tbody>${[...st.imports].reverse().slice(0, 20).map((r) => `<tr><td class="nowrap">${new Date(r.at).toLocaleString('ko-KR')}</td><td title="${esc(r.files.join('\n'))}">${esc(r.files.length > 1 ? `${r.files[0]} 외 ${r.files.length - 1}개` : r.files[0] || '')}</td><td class="nowrap">${esc(r.months.length > 1 ? `${r.months[0]} ~ ${r.months.at(-1)}` : r.months[0] || '')}</td><td class="r">${r.count}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">아직 없습니다.</p>'}
     </section>
     <section class="card">
-      <h2>백업·복원</h2>
-      <p class="muted">백업 파일은 지금 PIN으로 암호화됩니다. 복원할 때 백업한 시점의 PIN이 필요합니다.</p>
-      <div class="row"><button id="bk-out">백업 파일 내려받기</button><label class="btn">백업 파일로 복원<input type="file" id="bk-in" accept=".json" hidden></label></div>
-      <form id="bk-pin" class="hidden inline-form"><div id="sec-host-bk"></div><button class="primary">복원</button></form>
-      <h2 class="mt">분석 기준 문구 <span class="muted small">저축·투자 이체를 알아보는 단어</span></h2>
+      <h2>분석 기준 문구 <span class="muted small">저축·투자 이체를 알아보는 단어</span></h2>
       <form id="kw-form" class="kw">
         <label>저축·투자 계좌 (이체 목적지에 이 문구가 있으면 저축 납입으로 봄)<input name="sv" value="${esc(st.settings.savingsKeywords.join(', '))}"></label>
         <label>투자 이체 (계좌·분류·내용에 이 문구가 있으면 투자 흐름에 표시)<input name="iv" value="${esc(st.settings.investKeywords.join(', '))}"></label>
@@ -4348,6 +4466,9 @@ window.addEventListener('resize', () => { const n = window.innerWidth < 860; if 
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 })();
+
+// 자동 점검(e2e)에서만 내부 상태에 접근: 테스트가 localStorage에 sa-test를 넣었을 때만 연다
+try { if (localStorage.getItem('sa-test')) window.__sa = { get S() { return S; }, Sync, persist, renderApp }; } catch { /* 저장소 접근 불가 */ }
 
 // 셀프자산관리 — 자산·투자·전망 화면 (뱅크샐러드 스냅샷 + 편한가계부 흐름)
 

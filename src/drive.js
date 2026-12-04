@@ -130,6 +130,9 @@ const Drive = {
     const r = await this.api(`${UPLOAD}/files?uploadType=multipart&fields=id,modifiedTime`, { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body });
     return r.json();
   },
+  /** 이 앱이 만든 파일의 저장 기록(오래된 것부터) */
+  async revisions(id) { return ((await (await this.api(`${API}/files/${id}/revisions?fields=revisions(id,modifiedTime,size)&pageSize=200`)).json()).revisions || []).map((v) => ({ ...v, size: Number(v.size) || 0 })); },
+  async revisionDoc(id, rev) { return (await this.api(`${API}/files/${id}/revisions/${rev}?alt=media`)).json(); },
   async update(id, obj) {
     const r = await this.api(`${UPLOAD}/files/${id}?uploadType=media&fields=id,modifiedTime`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) });
     return r.json();
