@@ -1,0 +1,178 @@
+{
+ "name": "셀프자산관리 · 부동산 실거래 시세 수집",
+ "nodes": [
+  {
+   "id": "0d25708e-d6d4-4c45-85b9-79a2159aed7a",
+   "name": "수동 실행",
+   "type": "n8n-nodes-base.manualTrigger",
+   "typeVersion": 1,
+   "position": [
+    0,
+    0
+   ],
+   "parameters": {}
+  },
+  {
+   "id": "9045ad4e-0c0b-4ee1-a659-7a0e67ee2d44",
+   "name": "매월 5일 예비 실행",
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "typeVersion": 1.2,
+   "position": [
+    0,
+    200
+   ],
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "field": "months",
+       "triggerAtDayOfMonth": 5,
+       "triggerAtHour": 9,
+       "triggerAtMinute": 30
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "4246981d-6743-4f51-a713-9d08810f42d5",
+   "name": "뱅샐 파일 업로드 감지 (2차)",
+   "type": "n8n-nodes-base.googleDriveTrigger",
+   "typeVersion": 1,
+   "position": [
+    0,
+    400
+   ],
+   "disabled": true,
+   "parameters": {
+    "pollTimes": {
+     "item": [
+      {
+       "mode": "everyHour"
+      }
+     ]
+    },
+    "triggerOn": "specificFolder",
+    "folderToWatch": {
+     "__rl": true,
+     "value": "",
+     "mode": "list"
+    },
+    "event": "fileCreated",
+    "options": {}
+   }
+  },
+  {
+   "id": "a0a307f8-a394-4521-9a94-e3bc7f3632cd",
+   "name": "설정",
+   "type": "n8n-nodes-base.set",
+   "typeVersion": 3.4,
+   "position": [
+    260,
+    200
+   ],
+   "parameters": {
+    "assignments": {
+     "assignments": [
+      {
+       "id": "267e35f2-46c2-47a6-9e39-d4f5a1e745e4",
+       "name": "serviceKey",
+       "value": "여기에_공공데이터포털_일반인증키(Decoding)",
+       "type": "string"
+      },
+      {
+       "id": "9110a5dc-d281-4d44-8592-1f66c2ec60f8",
+       "name": "githubToken",
+       "value": "여기에_github_pat_토큰",
+       "type": "string"
+      },
+      {
+       "id": "87b319c1-b5f7-47d6-9334-925ac27a343f",
+       "name": "watch",
+       "value": "여기에_앱에서_복사한_관심단지_JSON",
+       "type": "string"
+      },
+      {
+       "id": "9c915c6c-5c71-40d3-b366-690a992fd056",
+       "name": "months",
+       "value": "24",
+       "type": "string"
+      },
+      {
+       "id": "ae96108a-6a47-47ad-856f-27693fc8beaf",
+       "name": "repo",
+       "value": "DAZZ9137/Money_management",
+       "type": "string"
+      }
+     ]
+    },
+    "options": {}
+   }
+  },
+  {
+   "id": "c0e55836-9e41-4321-acf3-a33b3afdbc49",
+   "name": "실거래 수집·저장",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    520,
+    200
+   ],
+   "parameters": {
+    "jsCode": "// n8n Code 노드 「실거래 수집·저장」 (Run Once for All Items)\n// 앞 노드 「설정」에서 serviceKey · githubToken · watch(앱에서 복사한 관심 단지 JSON) · months 를 받는다.\n// 1) 국토부 실거래가(매매·전월세)를 최근 N개월 받아 단지·면적으로 거른다  2) 앱이 읽는 data/estate.json 형식으로 정리\n// 3) GitHub 저장소의 data/estate.json 을 새 내용으로 바꾼다(커밋 1개).\nconst cfg = $input.first().json;\nconst key = String(cfg.serviceKey || '').trim();\nconst token = String(cfg.githubToken || '').trim();\nconst repo = String(cfg.repo || 'DAZZ9137/Money_management').trim();\nconst watch = typeof cfg.watch === 'string' ? JSON.parse(cfg.watch) : cfg.watch;\nconst MONTHS = Number(cfg.months) || 24;\nif (!key || !token || !Array.isArray(watch) || !watch.length) throw new Error('「설정」 노드의 serviceKey · githubToken · watch 를 확인하세요');\n\nconst BASE = 'https://apis.data.go.kr/1613000';\nconst EP = { trade: 'RTMSDataSvcAptTradeDev/getRTMSDataSvcAptTradeDev', rent: 'RTMSDataSvcAptRent/getRTMSDataSvcAptRent' };\nconst tag = (x, k) => { const m = x.match(new RegExp(`<${k}>\\\\s*([\\\\s\\\\S]*?)\\\\s*</${k}>`)); return m ? m[1].trim() : ''; };\nconst num = (s) => Number(String(s || '').replace(/[,\\s]/g, '')) || 0;\nfunction parseItems(xml, kind) {\n  const code = tag(xml, 'resultCode');\n  if (code && !['00', '000'].includes(code)) throw new Error(`국토부 API 오류 ${code}: ${tag(xml, 'resultMsg')}`);\n  if (!code && /<returnAuthMsg>/.test(xml)) throw new Error(`국토부 API 인증 오류: ${tag(xml, 'returnAuthMsg')}`);\n  return [...xml.matchAll(/<item>([\\s\\S]*?)<\\/item>/g)].map((m) => {\n    const b = m[1];\n    const o = { date: `${tag(b, 'dealYear')}-${String(tag(b, 'dealMonth')).padStart(2, '0')}-${String(tag(b, 'dealDay')).padStart(2, '0')}`, apt: tag(b, 'aptNm'), area: Number(tag(b, 'excluUseAr')) || 0, floor: num(tag(b, 'floor')), dong: tag(b, 'umdNm') };\n    if (kind === 'trade') { o.price = num(tag(b, 'dealAmount')) * 10000; o.canceled = tag(b, 'cdealType') === 'O'; }\n    else { o.deposit = num(tag(b, 'deposit')) * 10000; o.rent = num(tag(b, 'monthlyRent')) * 10000; }\n    return o;\n  }).filter((r) => /^\\d{4}-\\d\\d-\\d\\d$/.test(r.date));\n}\nconst norm = (s) => String(s).replace(/\\s/g, '');\nconst matches = (r, w) => norm(r.apt).includes(norm(w.apt)) && Math.abs(r.area - w.area) <= (w.tol ?? 1);\nconst median = (a) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y), h = s.length >> 1; return s.length % 2 ? s[h] : Math.round((s[h - 1] + s[h]) / 2); };\nconst now = new Date(Date.now() + 9 * 3600e3);\nconst ym = (d) => `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}`;\nconst months = Array.from({ length: MONTHS }, (_, i) => ym(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1))));\n\nconst cache = new Map(), seen = {};\nconst get = async (kind, lawd, m) => {\n  const k = `${kind}|${lawd}|${m}`;\n  if (!cache.has(k)) {\n    const xml = await this.helpers.httpRequest({ method: 'GET', url: `${BASE}/${EP[kind]}`, qs: { serviceKey: key, LAWD_CD: lawd, DEAL_YMD: m, pageNo: 1, numOfRows: 1000 }, json: false });\n    const rows = parseItems(String(xml), kind);\n    cache.set(k, rows);\n    for (const r of rows) (seen[lawd] ||= new Set()).add(r.apt);\n  }\n  return cache.get(k);\n};\n\nconst items = {};\nfor (const w of watch) {\n  try {\n    const got = { trade: [], rent: [] };\n    for (const kind of ['trade', 'rent']) for (const m of months) got[kind].push(...(await get(kind, w.lawd, m)).filter((r) => matches(r, w)));\n    const t = got.trade.filter((x) => !x.canceled).sort((a, b) => b.date.localeCompare(a.date));\n    const r = got.rent.sort((a, b) => b.date.localeCompare(a.date));\n    const jeonse = r.filter((x) => !x.rent);\n    const recent = t.slice(0, 5).map((x) => x.price);\n    // 월별 요약: 앱의 추이 그래프용(앞으로 쓸 자리)\n    const byM = {};\n    for (const x of t) (byM[x.date.slice(0, 7)] ||= { trade: [], jeonse: [] }).trade.push(x.price);\n    for (const x of jeonse) (byM[x.date.slice(0, 7)] ||= { trade: [], jeonse: [] }).jeonse.push(x.deposit);\n    items[w.id] = {\n      apt: w.apt, area: w.area, lawd: w.lawd,\n      trades: t.slice(0, 20), rents: r.slice(0, 20),\n      lastTrade: t[0] || null, avg5: recent.length ? Math.round(recent.reduce((s, v) => s + v, 0) / recent.length) : 0, median5: median(recent),\n      lastJeonse: jeonse[0] || null, jeonseMedian5: median(jeonse.slice(0, 5).map((x) => x.deposit)),\n      jeonseRatio: median(recent) && median(jeonse.slice(0, 5).map((x) => x.deposit)) ? Math.round(median(jeonse.slice(0, 5).map((x) => x.deposit)) / median(recent) * 1000) / 10 : null,\n      monthly: Object.keys(byM).sort().map((k) => ({ ym: k, tradeCount: byM[k].trade.length, tradeMedian: median(byM[k].trade), jeonseCount: byM[k].jeonse.length, jeonseMedian: median(byM[k].jeonse) })),\n      updated: now.toISOString().slice(0, 10), error: '',\n    };\n  } catch (e) { items[w.id] = { apt: w.apt, area: w.area, lawd: w.lawd, updated: now.toISOString().slice(0, 10), error: String(e.message || e) }; }\n}\nconst out = { schema: 2, source: 'n8n', updated: now.toISOString(), months: MONTHS, items };\nconst content = JSON.stringify(out, null, 1);\n\n// GitHub: 기존 파일의 sha를 받아 그 위에 새 내용을 올린다\nconst gh = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'n8n-estate', 'X-GitHub-Api-Version': '2022-11-28' };\nconst url = `https://api.github.com/repos/${repo}/contents/data/estate.json`;\nlet sha;\ntry { sha = (await this.helpers.httpRequest({ method: 'GET', url, headers: gh, json: true })).sha; } catch (e) { /* 처음이면 파일이 없음 */ }\nawait this.helpers.httpRequest({ method: 'PUT', url, headers: gh, json: true, body: { message: `chore: 실거래가 갱신 (n8n ${now.toISOString().slice(0, 10)})`, content: Buffer.from(content, 'utf8').toString('base64'), sha, branch: 'main' } });\n\n// 실행 결과 화면에 보이는 요약 (단지 이름 확인용: seen = 그 시군구에서 실제로 나온 단지명들)\nreturn Object.entries(items).map(([id, it]) => ({ json: {\n  id, 단지: it.apt, 면적: it.area, 오류: it.error || '없음',\n  최근매매: it.lastTrade ? `${it.lastTrade.date} ${Math.round(it.lastTrade.price / 1e6) / 100}억` : '없음',\n  최근전세: it.lastJeonse ? `${it.lastJeonse.date} ${Math.round(it.lastJeonse.deposit / 1e6) / 100}억` : '없음',\n  매매건수: (it.trades || []).length, 전월세건수: (it.rents || []).length,\n  이_지역_단지명_예시: [...(seen[it.lawd] || [])].filter((n) => !it.error).slice(0, 30).join(', '),\n} }));\n"
+   }
+  }
+ ],
+ "connections": {
+  "수동 실행": {
+   "main": [
+    [
+     {
+      "node": "설정",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "매월 5일 예비 실행": {
+   "main": [
+    [
+     {
+      "node": "설정",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "뱅샐 파일 업로드 감지 (2차)": {
+   "main": [
+    [
+     {
+      "node": "설정",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "설정": {
+   "main": [
+    [
+     {
+      "node": "실거래 수집·저장",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1",
+  "timezone": "Asia/Seoul"
+ },
+ "pinData": {},
+ "active": false
+}
