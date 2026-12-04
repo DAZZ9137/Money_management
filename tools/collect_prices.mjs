@@ -26,6 +26,7 @@ const months = (() => { const a = []; const now = new Date(); let y = 2025, m = 
 const toRow = (byMonth) => months.map((ym) => (byMonth[ym] != null ? byMonth[ym] : null));
 
 // ── 국내 종목 목록 ──
+let krEtf = [];
 async function krList() {
   const codes = new Map();
   for (const mk of ['KOSPI', 'KOSDAQ']) {
@@ -36,7 +37,7 @@ async function krList() {
       if (list.length < 100) break;
     }
   }
-  const n1 = codes.size;
+  const n1 = codes.size; const before = new Set(codes.keys());
   const etf = await get('https://finance.naver.com/api/sise/etfItemList.nhn');
   for (const e of etf?.result?.etfItemList || []) if (e.itemcode) codes.set(e.itemcode, e.itemname || '');
   if (codes.size === n1) { // 대체 경로
@@ -48,6 +49,7 @@ async function krList() {
     }
   }
   console.log('국내 목록', n1, '주식 +', codes.size - n1, 'ETF');
+  krEtf = [...codes.keys()].filter((c) => !before.has(c));
   return codes;
 }
 // 네이버 월봉: data="YYYYMMDD|시|고|저|종|량"
@@ -99,9 +101,11 @@ async function main() {
   let fx = {};
   try { const m = JSON.parse(await readFile('data/market.json', 'utf8')); for (const [d, v] of m.items['KRW=X'].series) fx[d.slice(0, 7)] = Math.round(v * 100) / 100; } catch { /* 없음 */ }
   const out = { updated: new Date().toISOString(), note: '각 달 마지막 거래일 종가. 국내 원, 미국 달러. 진행 중인 달은 마지막 수집일 값', months,
-    fx: toRow(fx), kr: {}, krName: {}, us: {} };
+    fx: toRow(fx), kr: {}, krName: {}, us: {}, krEtf: [], usEtf: [] };
   krCodes.forEach((c, i) => { if (krRows[i].some((v) => v != null)) { out.kr[c] = krRows[i]; out.krName[c] = kr.get(c); } });
   us.forEach((s, i) => { if (usRows[i].some((v) => v != null)) out.us[s] = usRows[i]; });
+  out.krEtf = krEtf.filter((c) => out.kr[c]);
+  out.usEtf = US_ETF.filter((x) => out.us[x] && !/^(SPCX|ARM|RDDT|CRWV|CRCL|CART|RBLX|COIN|HOOD|SOFI|PLTR|SNOW|U|NET|DDOG|CRWD|ZS|MDB|TTD|SHOP|SE|MELI|NU|UBER|LYFT|ABNB|DASH|RIVN|LCID|IONQ|RGTI|QBTS|SOUN|SMCI|MSTR)$/.test(x));
   console.log('저장: 국내', Object.keys(out.kr).length, '미국', Object.keys(out.us).length, '개월', months.length);
   if (Object.keys(out.us).length < 600) throw new Error('미국 시세가 너무 적게 모였습니다.');
   if (Object.keys(out.kr).length < 500) throw new Error('국내 시세가 너무 적게 모였습니다(접속 차단 의심). 저장하지 않습니다.');
