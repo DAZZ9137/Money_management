@@ -1,6 +1,6 @@
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.16.3';
+const APP_VERSION = '0.16.4';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><g transform="translate(256 256) scale(0.928) translate(-262.5 -296.5)"><rect x="104" y="250" width="80" height="96" rx="18" fill="#f6f5f2" opacity=".55"/><rect x="212" y="176" width="80" height="170" rx="18" fill="#f6f5f2" opacity=".8"/><rect x="320" y="96" width="80" height="250" rx="18" fill="#f6f5f2" opacity="1"/><g transform="rotate(-6 256 384)"><rect x="100.0" y="320.0" width="336" height="164" rx="21.3" fill="#c9962e"/><rect x="88.0" y="302.0" width="336" height="164" rx="21.3" fill="#f2c14e"/><rect x="101.0" y="315.0" width="310" height="138" rx="12.8" fill="none" stroke="#1f4d3a" stroke-opacity=".3" stroke-width="6"/><circle cx="256" cy="384" r="50.8" fill="#1f4d3a"/><g fill="none" stroke="#f2c14e" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="8.1" d="M234.2 364.7 L245.1 403.3 L256.0 372.8 L266.9 403.3 L277.8 364.7"/><path stroke-width="5.0" d="M227.3 379.0 H284.7 M227.3 389.0 H284.7"/></g><circle cx="135.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/><circle cx="377.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/></g></g></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -247,16 +247,20 @@ const Sync = {
       key = await deriveKey(pin, salt);
     }
     const data = ensureStore(await decryptJson(key, doc.vault));
-    const c = storeCounts(data);
-    if (!confirm(`이 저장본(${fmtTime(doc.savedAt)})으로 되돌립니다.\n${Object.keys(COUNT_LABEL).filter((k) => c[k]).map((k) => `${COUNT_LABEL[k]} ${nf.format(c[k])}`).join(' · ') || '자료 없음'}\n\n지금 화면의 내용은 이 저장본으로 바뀌고, 드라이브에도 새로 저장됩니다. 계속할까요?`)) { this.remote = null; this.state = 'ok'; renderApp(); return false; }
+    const c = storeCounts(data), now = storeCounts(S.store);
+    const rows = Object.keys(COUNT_LABEL).filter((k) => c[k] || now[k]).map((k) => `· ${COUNT_LABEL[k]}: 지금 ${nf.format(now[k])} → 저장본 ${nf.format(c[k])}${c[k] < now[k] ? '  (줄어듦)' : ''}`).join('\n');
+    if (!confirm(`${fmtTime(doc.savedAt)} 저장본으로 되돌립니다.\n\n${rows || '자료 없음'}\n\n이 저장본 이후에 넣거나 고친 내용은 사라집니다.\n- 가계부·뱅샐처럼 드라이브에 원본 파일이 있는 자료: 되돌린 뒤 '드라이브 새 파일 다시 반영'으로 다시 채울 수 있습니다.\n- 앱에서 직접 입력한 내용(부동산·기타 자산 정보, 일회성 표시 등): 다시 입력해야 합니다.\n\n되돌린 내용은 드라이브에도 새로 저장됩니다. 계속할까요?`)) { this.remote = null; this.state = 'ok'; renderApp(); return false; }
     data.meta.owner = S.store.meta.owner;
     S.store = data;
     S.store.meta.savedAt = new Date().toISOString();
+    // 이 기기가 '이미 반영한 원본 파일' 기록을 지워, 저장본 이후의 가계부·뱅샐 원본을 다시 반영할 수 있게 한다
+    S.profile.applied = {}; S.ui.afterRestore = doc.savedAt || new Date().toISOString();
+    await this.saveProfile();
     await DB.set(kV(), await encryptJson(S.key, S.salt, S.store));
     this.remote = null; this.state = 'ok';
     if (this.connected() && !this.viewOnly()) await this.push({ force: true });
     renderApp();
-    toast('저장본으로 되돌렸습니다.', 'ok');
+    toast('저장본으로 되돌렸습니다. 아래 안내대로 그 이후의 원본 자료를 다시 반영하세요.', 'ok');
     return true;
   },
   async overwriteRemote() { await this.push({ force: true }); renderApp(); },
@@ -1251,7 +1255,9 @@ function driveCard() {
         <div class="row">
           <button class="primary" id="drv-take">드라이브 내용 불러오기 (${fmtTime(r.savedAt)} 저장)</button>
           ${Sync.viewOnly() ? '' : `<button class="danger" id="drv-keep">이 기기 내용으로 드라이브 덮어쓰기</button>`}
-        </div></div>` : ''}
+        </div>
+        <ul class="facts small muted"><li><b>불러오기</b>를 고르면: 이 기기에서 아직 드라이브에 저장 안 된 변경이 사라집니다.</li>
+        ${Sync.viewOnly() ? '' : '<li><b>덮어쓰기</b>를 고르면: 다른 기기가 드라이브에 저장한 변경이 사라집니다. (드라이브 저장 기록에는 남아 되돌릴 수 있습니다)</li>'}</ul></div>` : ''}
       ${Sync.state === 'needpin' ? `<div class="choose"><p><b>${Sync.remote?.restore ? '이 저장본을 만들 때의 PIN' : '드라이브 파일을 저장했던 PIN'}</b>을 입력하세요. 이 기기에서 새로 만든 PIN과 다를 수 있습니다.</p>
         <form id="drv-pin" class="inline-form"><div id="sec-host-drv"></div><button class="primary">확인</button></form>
         <p class="muted small">${Sync.remote?.restore ? '되돌린 뒤에도 이 기기의 PIN은 그대로입니다.' : '확인되면 이 기기의 잠금도 같은 PIN으로 바뀝니다.'} 확인 전까지는 드라이브에 저장하지 않습니다.</p></div>` : ''}
@@ -1270,6 +1276,12 @@ function revisionsCard() {
   return `<section class="card" id="rev-card">
     <h2>예전 저장본으로 되돌리기</h2>
     <p class="muted">드라이브는 ${esc(d.fileName)}을 저장할 때마다 이전 내용을 따로 보관합니다(보통 30일). 잘못 덮어썼다면 여기서 그 전 시점으로 되돌릴 수 있습니다.</p>
+    <div class="note small"><b>되돌리면 그 시점 이후 바뀐 내용은 사라집니다.</b>
+      <ul class="facts"><li>가계부·뱅샐·증권사 PDF처럼 <b>드라이브에 원본 파일이 있는 자료</b> → 되돌린 뒤 '드라이브 새 파일 다시 반영'을 누르면 다시 채워집니다.</li>
+      <li>앱에서 <b>직접 입력한 내용</b>(부동산·기타 자산 정보, 일회성·소득 아님 표시 등) → 다시 입력해야 합니다.</li></ul></div>
+    ${S.ui.afterRestore ? `<div class="choose"><p><b>되돌리기 완료 (${fmtTime(S.ui.afterRestore)} 저장본).</b> 다음으로 그 이후의 원본 자료를 다시 반영하세요.</p>
+      <div class="row"><button class="primary" id="restore-refill">드라이브 새 파일 다시 반영</button></div>
+      <p class="muted small">편한가계부 최신 백업과 뱅샐 ZIP을 다시 읽습니다. 같은 거래는 겹치지 않게 합칩니다. 뱅샐 ZIP 비밀번호를 물을 수 있습니다.</p></div>` : ''}
     <div class="row"><button id="rev-load">${R ? '목록 새로 고침' : '저장 기록 보기'}</button></div>
     ${R?.err ? `<p class="warn small">${esc(R.err)}</p>` : ''}
     ${R?.list ? `<div class="scroll mt-s"><table class="tbl small"><thead><tr><th>저장 시각</th><th class="r">크기</th><th></th></tr></thead><tbody>${R.list.map((v, i) => `<tr><td class="nowrap">${esc(new Date(v.modifiedTime).toLocaleString('ko-KR'))}${i === 0 ? ' <span class="pill">현재</span>' : ''}</td><td class="r">${v.size ? `${(v.size / 1048576).toFixed(2)}MB` : '-'}</td><td>${i === 0 ? '' : `<button class="link" data-rev="${esc(v.id)}">이 시점으로 되돌리기</button>`}</td></tr>`).join('')}</tbody></table></div>
@@ -1313,6 +1325,7 @@ function bindDriveCard() {
     const id = e.target.dataset?.rev; if (!id) return;
     withDrive(async () => { await Sync.restoreDoc(await Drive.revisionDoc(S.profile.drive.fileId, id)); });
   };
+  on('#restore-refill', () => withDrive(async () => { await checkDriveSources(); S.ui.afterRestore = null; renderApp(); }, { read: true }));
   const gd = $('#go-drive');
   if (gd) gd.onclick = () => { (S.ui.sub ||= {}).data = 'drive'; renderApp(); };
   const vo = $('#view-only');
@@ -1446,7 +1459,7 @@ function viewData(main) {
     if (!bsec) return;
     try {
       const data = await decryptJson(await deriveKey(bsec, unb64(pendingBackup.vault.salt)), pendingBackup.vault);
-      if (!confirm(`현재 데이터(거래 ${st.transactions.length}건)를 백업 내용(거래 ${data.transactions.length}건)으로 바꿉니다. 계속할까요?`)) return;
+      if (!confirm(`현재 데이터(거래 ${st.transactions.length}건)를 백업 내용(거래 ${data.transactions.length}건)으로 바꿉니다.\n\n백업 이후에 넣거나 고친 내용은 사라집니다. 원본 파일이 있는 자료(가계부·뱅샐)는 다시 반영할 수 있지만, 직접 입력한 내용은 다시 입력해야 합니다. 계속할까요?`)) return;
       data.meta.owner = st.meta.owner;
       S.store = ensureStore(data); await persist();
       toast('백업에서 복원했습니다.', 'ok'); renderApp();
