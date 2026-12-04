@@ -1,6 +1,6 @@
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.16.6';
+const APP_VERSION = '0.16.7';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><g transform="translate(256 256) scale(0.928) translate(-262.5 -296.5)"><rect x="104" y="250" width="80" height="96" rx="18" fill="#f6f5f2" opacity=".55"/><rect x="212" y="176" width="80" height="170" rx="18" fill="#f6f5f2" opacity=".8"/><rect x="320" y="96" width="80" height="250" rx="18" fill="#f6f5f2" opacity="1"/><g transform="rotate(-6 256 384)"><rect x="100.0" y="320.0" width="336" height="164" rx="21.3" fill="#c9962e"/><rect x="88.0" y="302.0" width="336" height="164" rx="21.3" fill="#f2c14e"/><rect x="101.0" y="315.0" width="310" height="138" rx="12.8" fill="none" stroke="#1f4d3a" stroke-opacity=".3" stroke-width="6"/><circle cx="256" cy="384" r="50.8" fill="#1f4d3a"/><g fill="none" stroke="#f2c14e" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="8.1" d="M234.2 364.7 L245.1 403.3 L256.0 372.8 L266.9 403.3 L277.8 364.7"/><path stroke-width="5.0" d="M227.3 379.0 H284.7 M227.3 389.0 H284.7"/></g><circle cx="135.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/><circle cx="377.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/></g></g></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -406,6 +406,19 @@ setInterval(() => autoCheckDrive(), 180e3);
 })();
 
 // ───────── 잠금 화면 ─────────
+/** 잠금 화면 배경: 앱 화면의 윤곽만(실제 숫자·글자 없음) 흐리게 그린다 */
+function lockBackdrop() {
+  const card = (x, y, w, h) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" class="lb-card"/>`;
+  const bars = [62, 74, 58, 88, 70, 96, 82, 104, 90, 112, 100, 120].map((v, i) => `<rect x="${110 + i * 46}" y="${620 - v * 2}" width="22" height="${v * 2}" rx="5" class="lb-bar${i % 3 ? '' : ' alt'}"/>`).join('');
+  const line = [520, 500, 506, 470, 476, 440, 452, 410, 418, 380, 388, 350].map((v, i) => `${120 + i * 46},${v - 160}`).join(' ');
+  return `<div class="lock-bg" aria-hidden="true"><svg viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+    <rect x="0" y="0" width="1440" height="64" class="lb-top"/>${[220, 300, 380, 460, 540, 620, 700, 780].map((x) => `<rect x="${x}" y="18" width="64" height="28" rx="14" class="lb-pill"/>`).join('')}
+    ${card(60, 96, 240, 760)}${card(330, 96, 250, 120)}${card(600, 96, 250, 120)}${card(870, 96, 250, 120)}${card(1140, 96, 250, 120)}
+    ${card(330, 240, 790, 420)}${bars}<polyline points="${line}" class="lb-line"/>
+    ${card(1140, 240, 250, 420)}<circle cx="1265" cy="400" r="78" class="lb-ring"/><circle cx="1265" cy="400" r="78" class="lb-ring2"/>
+    ${card(330, 684, 520, 172)}${card(870, 684, 520, 172)}
+  </svg></div>`;
+}
 function renderLock() {
   document.body.classList.add('locked');
   const adding = !S.users.length || S.lockMode === 'add';
@@ -419,9 +432,10 @@ function renderLock() {
   const names = ['DAZZ', 'LaLa'].filter((n) => !taken.includes(n));
   $('#root').innerHTML = `
   <div class="lock">
+    ${lockBackdrop()}
     ${themeBtn('lock-theme')}
     <div class="lock-card">
-      <div class="brand">${LOGO} 셀프자산관리</div>
+      <div class="brand">${LOGO}<span>셀프자산관리</span></div>
       ${adding ? `
         <h1>${S.users.length ? '사용자 추가' : '처음 설정'}</h1>
         <p class="muted">사용자마다 데이터가 따로 저장되고, 각자의 PIN 또는 패턴으로 암호화됩니다. 잊으면 백업 파일이나 구글드라이브 없이는 복구할 수 없습니다.</p>
@@ -432,15 +446,15 @@ function renderLock() {
           <div class="row"><button class="primary" type="submit">시작하기</button>${S.users.length ? '<button type="button" class="ghost" id="add-cancel">취소</button>' : ''}</div>
         </form>` : `
         <div class="users">${S.users.map((u) => `<button type="button" class="user-chip ${u.id === S.uid ? 'on' : ''}" data-id="${u.id}">${esc(u.owner)}</button>`).join('')}<button type="button" class="user-chip add" id="add-user">+ 사용자 추가</button></div>
-        <h1>${esc(cur.owner)}님의 자산관리</h1>
-        <p class="muted small last-login">${lastU ? `이 기기 마지막 로그인: <b>${esc(lastU.owner)}</b>${S.lastUser?.at ? ` · ${new Date(S.lastUser.at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}` : ''}</p>
+        <h1 class="lock-title"><span>${esc(cur.owner)}</span>님, 반갑습니다</h1>
+        <p class="muted small last-login">${lastU ? (() => { const at = S.lastUser?.at ? new Date(S.lastUser.at).toLocaleString('ko-KR', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : ''; return lastU.id === cur.id ? (at ? `마지막 접속 ${at}` : '') : `이 기기 마지막 접속 <b>${esc(lastU.owner)}</b>${at ? ` · ${at}` : ''}`; })() : ''}</p>
         <form id="unlock">
           <div id="sec-host"></div>
           <button class="primary" type="submit" id="unlock-go">열기</button>
           ${S.users.length > 1 ? `<label class="check inline"><input type="checkbox" id="pin-user" ${S.pinUser === cur.id ? 'checked' : ''}> 이 기기에서는 항상 ${esc(cur.owner)}(으)로 시작</label>` : ''}
         </form>
-        <button class="link danger" id="reset-user">${(cur.lock || 'pin') === 'pattern' ? '패턴' : 'PIN'}을 잊었어요 (${esc(cur.owner)} 데이터만 이 기기에서 삭제)</button>`}
-      <p class="ver">v${APP_VERSION} · 데이터는 이 기기와 본인 구글드라이브에만 저장됩니다</p>
+        <button class="link lock-forgot" id="reset-user">${(cur.lock || 'pin') === 'pattern' ? '패턴' : 'PIN'}을 잊었어요</button>`}
+      <p class="ver"><span>v${APP_VERSION}</span><span>이 기기와 내 구글드라이브에만 저장</span></p>
     </div>
   </div>`;
   bindThemeBtn();
@@ -512,7 +526,7 @@ function renderLock() {
       }
     };
     $('#reset-user').onclick = async () => {
-      if (!confirm(`${cur.owner}의 데이터를 이 기기에서 지웁니다. 다른 사용자 데이터와 구글드라이브 파일은 그대로입니다. 계속할까요?`)) return;
+      if (!confirm(`${(cur.lock || 'pin') === 'pattern' ? '패턴' : 'PIN'}은 되찾을 수 없어서, ${cur.owner}의 데이터를 이 기기에서 지우고 새로 시작해야 합니다.\n\n다른 사용자 데이터와 구글드라이브 파일은 그대로이니, 새로 만든 뒤 드라이브에서 불러오면 됩니다(그때 예전 ${(cur.lock || 'pin') === 'pattern' ? '패턴' : 'PIN'}이 필요합니다).\n\n이 기기에서 ${cur.owner} 데이터를 지울까요?`)) return;
       await removeCurrentUser();
     };
   }
