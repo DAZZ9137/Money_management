@@ -559,3 +559,7 @@ h3.mini { margin: 10px 0 6px; font-size: 13px; color: var(--ink2); font-weight: 
 .flow3 li { border: 1px solid var(--line, #ddd); border-radius: 10px; padding: 10px 12px; display: grid; gap: 4px; font-size: 13px; line-height: 1.5; }
 .flow3 li.on { border-color: var(--accent, #1f4d3a); box-shadow: inset 3px 0 0 var(--accent, #1f4d3a); }
 @media (max-width: 760px) { .flow3 { grid-template-columns: 1fr; } }
+.oo-tbl td.c, .oo-tbl th.c { text-align: center; width: 52px; }
+.oo-tbl tr.oo-off td:not(.c) { color: var(--ink3, #999); text-decoration: line-through; }
+.oo-chk { width: 16px; height: 16px; cursor: pointer; }
+.oo-tbl th:nth-child(-n+4), .oo-tbl td:nth-child(-n+4) { text-align: left; } .oo-tbl td.c, .oo-tbl th.c { text-align: center; }

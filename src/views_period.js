@@ -141,28 +141,36 @@ function viewCashFlow(el, months) {
 /** 그래프를 흐트러뜨리는 일회성 큰 금액(보증금 인상분 등)을 골라 빼고, 평소 흐름 중심으로 보기 */
 function oneOffCard(r, T) {
   const st = S.store, ro = Sync.viewOnly();
+  const isOO = (t) => !!st.flags[t.id]?.oneOff;
   const inR = st.transactions.filter((t) => r.set.has(t.month) && (t.type === '수입' || t.type === '지출'));
-  const flagged = inR.filter((t) => st.flags[t.id]?.oneOff).sort((a, b) => b.amount - a.amount);
+  const flagged = inR.filter(isOO);
   const sumBy = (ty) => flagged.filter((t) => t.type === ty).reduce((s, t) => s + t.amount, 0);
-  const cand = inR.filter((t) => !st.flags[t.id]?.oneOff && !(t.type === '수입' && st.flags[t.id]?.nonIncome) && t.amount >= Math.max(3e6, (t.type === '수입' ? T.ai : T.ae) * 0.8)).sort((a, b) => b.amount - a.amount).slice(0, 6);
-  const line = (t, act) => `<tr><td class="nowrap">${t.date.slice(0, 10)}</td><td>${esc(t.type)}</td><td>${esc(t.category || '')}${t.description ? `<span class="muted"> · ${esc(t.description)}</span>` : ''}</td><td class="r nowrap">${won(t.amount)}</td><td class="r">${ro ? '' : `<button class="link oo-btn" data-id="${t.id}" data-act="${act}">${act === 'on' ? '일회성으로 제외' : '되돌리기'}</button>`}</td></tr>`;
+  // 큰 거래 후보는 체크 여부와 상관없이 같은 기준으로 뽑아, 체크를 켜고 꺼도 목록이 그대로 남게 한다
+  // 기준(월평균)은 체크 여부와 무관하게 전체 거래로 계산: 체크할 때마다 후보가 바뀌지 않도록
+  const nM = r.months.length || 1, avg = (ty) => inR.filter((t) => t.type === ty && !(ty === '수입' && st.flags[t.id]?.nonIncome)).reduce((s, t) => s + t.amount, 0) / nM;
+  const lim = { 수입: Math.max(3e6, avg('수입') * 0.8), 지출: Math.max(3e6, avg('지출') * 0.8) };
+  const big = inR.filter((t) => !(t.type === '수입' && st.flags[t.id]?.nonIncome) && t.amount >= lim[t.type]).sort((a, b) => b.amount - a.amount).slice(0, 10);
+  const rows = [...new Map([...big, ...flagged].map((t) => [t.id, t])).values()].sort((a, b) => b.amount - a.amount);
+  const line = (t) => `<tr class="${isOO(t) ? 'oo-off' : ''}"><td class="c">${ro ? (isOO(t) ? '제외' : '') : `<input type="checkbox" class="oo-chk" data-id="${esc(t.id)}" ${isOO(t) ? 'checked' : ''} aria-label="그래프에서 제외">`}</td>
+    <td class="nowrap">${t.date.slice(0, 10)}</td><td>${esc(t.type)}</td><td>${esc(t.category || '')}${t.description ? `<span class="muted"> · ${esc(t.description)}</span>` : ''}</td><td class="r nowrap">${won(t.amount)}</td></tr>`;
   return `<section class="card" id="oneoff"><h2>일회성 거래 <span class="muted small">보증금 인상분 같은 큰 금액을 빼고 평소 흐름만 보기</span></h2>
-    <div class="row"><div class="seg"><button data-oo-mode="ex" class="${S.ui.oneOffIn ? '' : 'on'}">제외하고 보기</button><button data-oo-mode="in" class="${S.ui.oneOffIn ? 'on' : ''}">포함해서 보기</button></div>
-    <span class="muted small">${flagged.length ? `이 기간 제외 ${flagged.length}건 (수입 ${man(sumBy('수입'))}원 · 지출 ${man(sumBy('지출'))}원)${S.ui.oneOffIn ? ' — 지금은 포함해서 계산 중' : ''}` : '이 기간에 제외한 거래가 없습니다'}</span></div>
-    ${flagged.length ? `<h3 class="mini">제외한 거래</h3><div class="scroll"><table class="tbl num"><tbody>${flagged.map((t) => line(t, 'off')).join('')}</tbody></table></div>` : ''}
-    ${cand.length ? `<h3 class="mini">그래프를 키우는 큰 거래 후보</h3><div class="scroll"><table class="tbl num"><tbody>${cand.map((t) => line(t, 'on')).join('')}</tbody></table></div>` : ''}
-    <p class="muted small">다른 거래는 거래 메뉴에서 '일회성'에 체크하면 같은 방식으로 빠집니다. 표시는 언제든 되돌릴 수 있고, 원본 거래는 지워지지 않습니다.</p></section>`;
+    <div class="row"><div class="seg"><button data-oo-mode="ex" class="${S.ui.oneOffIn ? '' : 'on'}">체크한 거래 빼고 보기</button><button data-oo-mode="in" class="${S.ui.oneOffIn ? 'on' : ''}">모두 포함해서 보기</button></div>
+    <span class="muted small">${flagged.length ? `체크 ${flagged.length}건 (수입 ${man(sumBy('수입'))}원 · 지출 ${man(sumBy('지출'))}원)${S.ui.oneOffIn ? ' — 지금은 포함해서 계산 중' : ' — 그래프·합계에서 빠짐'}` : '체크한 거래 없음'}</span></div>
+    ${rows.length ? `<div class="scroll mt-s"><table class="tbl num oo-tbl"><thead><tr><th class="c">제외</th><th>날짜</th><th>구분</th><th>내용</th><th class="r">금액</th></tr></thead><tbody>${rows.map(line).join('')}</tbody></table></div>` : '<p class="muted small">이 기간에는 그래프를 크게 흔드는 거래가 없습니다.</p>'}
+    <p class="muted small">체크하면 그래프·합계에서 빠지고, 체크를 풀면 다시 들어갑니다. 언제든 바꿀 수 있고 원본 거래는 지워지지 않습니다. 목록에 없는 거래는 거래 메뉴의 '일회성' 칸에서 같은 방식으로 체크합니다.</p></section>`;
 }
 function bindOneOff() {
   const box = $('#oneoff');
   if (!box) return;
-  box.onclick = async (e) => {
+  box.onclick = (e) => {
     const m = e.target.closest('[data-oo-mode]');
-    if (m) { S.ui.oneOffIn = m.dataset.ooMode === 'in'; renderApp(); return; }
-    const b = e.target.closest('.oo-btn');
-    if (!b) return;
-    const f = S.store.flags, id = b.dataset.id;
-    if (b.dataset.act === 'on') f[id] = { ...(f[id] || {}), oneOff: true };
+    if (m) { S.ui.oneOffIn = m.dataset.ooMode === 'in'; renderApp(); }
+  };
+  box.onchange = async (e) => {
+    const c = e.target.closest('.oo-chk');
+    if (!c) return;
+    const f = S.store.flags, id = c.dataset.id;
+    if (c.checked) f[id] = { ...(f[id] || {}), oneOff: true };
     else if (f[id]) { delete f[id].oneOff; if (!Object.keys(f[id]).length) delete f[id]; }
     await persist(); renderApp();
   };
