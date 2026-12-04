@@ -66,12 +66,13 @@ function bdProp(p) {
 }
 /** 받은 현황판 HTML을 화면 그대로 보여주기 위해, 격리된 iframe(srcdoc)에 넣는다. 높이 전달용 스크립트를 덧붙이고, 앱 밖 프롬프트 링크 버튼은 숨긴다. */
 function boardFrameDoc(html) {
-  const add = '<style>.cta{display:none!important}</style><script>(function(){function h(){parent.postMessage({bdH:document.documentElement.scrollHeight},"*")}addEventListener("load",h);addEventListener("resize",h);document.addEventListener("click",function(){setTimeout(h,60)});setInterval(h,800)})()<\/script>';
+  // 높이는 '문서 높이'(창 높이보다 작아지지 않음)가 아니라 body 내용의 실제 높이로 잰다. 문서 높이를 쓰면 창을 키울 때마다 값도 커져 끝없이 늘어난다.
+  const add = '<style>.cta{display:none!important}</style><script>(function(){var last=0;function h(){var b=document.body;if(!b)return;var cs=getComputedStyle(b);var v=Math.ceil(b.getBoundingClientRect().height+(parseFloat(cs.marginTop)||0)+(parseFloat(cs.marginBottom)||0));if(Math.abs(v-last)>2){last=v;parent.postMessage({bdH:v},"*")}}addEventListener("load",h);addEventListener("resize",h);document.addEventListener("click",function(){setTimeout(h,60);setTimeout(h,400)});document.addEventListener("toggle",function(){setTimeout(h,60)},true);if(window.ResizeObserver){new ResizeObserver(h).observe(document.body)}else{setInterval(h,1500)}})()<\/script>';
   return /<\/body>/i.test(html) ? html.replace(/<\/body>/i, add + '</body>') : html + add;
 }
 if (typeof window !== 'undefined' && !window.__bdMsg) {
   window.__bdMsg = 1;
-  addEventListener('message', (e) => { const f = document.getElementById('bd-frame'); if (f && e.source === f.contentWindow && e.data?.bdH) f.style.height = `${Math.min(9000, e.data.bdH + 4)}px`; });
+  addEventListener('message', (e) => { const f = document.getElementById('bd-frame'); if (f && e.source === f.contentWindow && e.data?.bdH) { const v = Math.max(300, Math.min(12000, Math.ceil(e.data.bdH))); if (Math.abs((parseFloat(f.style.height) || 0) - v) > 2) f.style.height = `${v}px`; } });
 }
 function viewEstateBoard(el) {
   const st = S.store, b = st.estate?.board, ro = Sync.viewOnly(), bh = st.estate?.boardHtml;
@@ -90,15 +91,16 @@ function viewEstateBoard(el) {
     const v = ownP.reduce((s, p) => s + (p.kb_price?.sale?.mid || 0), 0), cost = ownP.reduce((s, p) => s + (p.my_contract?.purchase_price || 0), 0), dep = ownP.reduce((s, p) => s + (p.my_contract?.jeonse_deposit || 0), 0);
     return ownP.length ? `<section class="card"><h2>보유 부동산 요약</h2><div class="bd-kv"><div><span class="muted">KB 일반가 합계</span><b>${man(v)}</b></div><div><span class="muted">매수가 합계</span><b>${man(cost)}</b></div><div><span class="muted">평가 차익</span><b class="${tone(v - cost)}">${sMan(v - cost)}</b></div><div><span class="muted">받은 보증금 합계</span><b>${man(dep)}</b></div><div><span class="muted">보증금 빼고 남는 몫</span><b>${man(v - dep)}</b></div></div></section>` : '';
   })() : '';
-  el.innerHTML = `${bh ? `<section class="card flush"><iframe id="bd-frame" title="내 집 시세 현황판" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" style="width:100%;height:1400px;border:0;display:block;border-radius:var(--r)"></iframe></section><p class="muted small">받은 현황판 화면 그대로입니다 · 이 앱에 올린 때 ${esc(new Date(bh.savedAt).toLocaleString('ko-KR'))}. 자동으로 바뀌지 않으니 새로 받으면 아래에서 다시 올려 주세요.</p>` : ''}${bh ? '' : asof}${bh ? '' : tot}${bh ? '' : b ? b.properties.map(bdProp).join('') : '<section class="card"><h2>아직 현황판이 올라와 있지 않습니다</h2><p class="muted">받은 현황판 HTML 파일을 아래에서 올리면 그 화면 그대로 보입니다.</p></section>'}
-    ${ro ? '' : `<details class="card" ${b || bh ? '' : 'open'}><summary>${bh ? '현황판 새로 올리기' : '현황판 올리기'}</summary>
+  const ctrl = ro ? '' : `<details class="card" ${b || bh ? '' : 'open'}><summary>${bh ? '현황판 새로 올리기' : '현황판 올리기'}</summary>
       <h3 class="mini">① HTML 파일 올리기 (받은 화면 그대로)</h3>
       <input type="file" id="bd-file" accept=".html,.htm,text/html">
       ${bh ? '<div class="row mt-s"><button id="bd-hdel">올린 화면 지우기</button></div>' : ''}
       <h3 class="mini mt">② 시세 JSON 붙여 넣기 (앱 형식으로 정리해 보기)</h3>
       <p class="muted small">받은 안내문 전체를 붙여 넣어도 됩니다. 마지막의 "앱 연동용 요약 JSON" 부분만 찾아 읽습니다. 데이터는 이 앱의 암호화 저장소에만 들어가고 공개 저장소에는 올라가지 않습니다.</p>
       <textarea id="bd-text" rows="6" placeholder='{"as_of": {...}, "properties": [...]}'></textarea>
-      <div class="row mt-s"><button class="primary" id="bd-save">반영</button>${b ? '<button id="bd-del">현황판 지우기</button>' : ''}</div></details>`}`;
+      <div class="row mt-s"><button class="primary" id="bd-save">반영</button>${b ? '<button id="bd-del">현황판 지우기</button>' : ''}</div></details>`;
+  el.innerHTML = `${ctrl}
+    ${bh ? `<section class="card flush"><iframe id="bd-frame" title="내 집 시세 현황판" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" style="width:100%;height:900px;border:0;display:block;border-radius:var(--r)"></iframe></section><p class="muted small">받은 현황판 화면 그대로입니다 · 이 앱에 올린 때 ${esc(new Date(bh.savedAt).toLocaleString('ko-KR'))}. 자동으로 바뀌지 않으니 새로 받으면 위의 '현황판 새로 올리기'에서 다시 올려 주세요.</p>` : ''}${bh ? '' : asof}${bh ? '' : tot}${bh ? '' : b ? b.properties.map(bdProp).join('') : '<section class="card"><h2>아직 현황판이 올라와 있지 않습니다</h2><p class="muted">받은 현황판 HTML 파일을 위에서 올리면 그 화면 그대로 보입니다.</p></section>'}`;
   if ($('#bd-frame')) $('#bd-frame').srcdoc = boardFrameDoc(bh.html);
   if ($('#bd-file')) $('#bd-file').onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
