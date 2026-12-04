@@ -385,8 +385,9 @@ function investPeriodHtml() {
 // ───────── 투자 요약(기간 분석 중심) + 상세 창 ─────────
 function viewInvestSummary(el, months) {
   const list = snapSummaries();
-  const period = investPeriodHtml();
-  if (!period && !list.length) {
+  const monthly = investMonthHtml();
+  const period = list.length ? investPeriodHtml() : '';
+  if (!period && !list.length && !monthly) {
     el.innerHTML = '<section class="card"><h2>투자 데이터가 아직 없습니다</h2><p class="muted">뱅크샐러드 파일을 넣으면 투자 자산 흐름과 보유 현황이 나옵니다. <b>설정 → 데이터</b>에서 넣을 수 있습니다.</p></section>';
     return;
   }
@@ -399,13 +400,15 @@ function viewInvestSummary(el, months) {
       <h3 class="mini">증권사별</h3><div class="chips">${brokers.map((b) => chip(`inv-broker|${b.name}`, `${b.name} · ${b.count}종목`, b.value, b.gain, b.pct)).join('') || '<span class="muted">없음</span>'}</div>
       <h3 class="mini">비중 상위 종목</h3><div class="chips">${top.map((t) => chip(`inv-stock|${t.name}`, t.name, t.value, t.gain, t.pct)).join('') || '<span class="muted">없음</span>'}</div>`;
   }
-  el.innerHTML = `${basisNote('위 숫자는 고른 기간 동안의 변화입니다. 입금으로 늘어난 돈과 투자로 번 돈을 나눠서 봅니다.')}
-    ${period || '<section class="card"><p class="muted">기간 안의 평가 기록이 없습니다. 기간을 넓혀 보세요.</p></section>'}
-    ${period ? `<p class="muted small">${whyBtn('invperiod', '투자손익 계산 방식')}</p>` : ''}
+  const old = period ? `<details class="card" ${monthly ? '' : 'open'}><summary>뱅샐 스냅샷 기준 기간 분석 <span class="muted small">이전 방식 · 뱅샐에 잡힌 전체 증권사</span></summary>
+    ${period}<p class="muted small">${whyBtn('invperiod', '투자손익 계산 방식')}</p></details>` : '';
+  el.innerHTML = `${monthly}
+    ${monthly ? old : `${basisNote('위 숫자는 고른 기간 동안의 변화입니다. 입금으로 늘어난 돈과 투자로 번 돈을 나눠서 봅니다.')}${period || '<section class="card"><p class="muted">기간 안의 평가 기록이 없습니다. 기간을 넓혀 보세요.</p></section>'}${period ? `<p class="muted small">${whyBtn('invperiod', '투자손익 계산 방식')}</p>` : ''}`}
     ${now}
     <h2 class="sec-title">상세 내역</h2>
     <div class="row wrap"><button class="ghost" ${dAttr('inv-holdings|')}>보유 종목 전체</button><button class="ghost" ${dAttr('inv-flows|')}>투자 이체 내역(월별)</button></div>
     ${linkRow('stockKR', '국내')}${linkRow('stockUS', '해외')}${linkRow('coin', '코인')}`;
+  bindInvestMonth();
   const fit = $('#inv-fit');
   if (fit) fit.onclick = async () => { await setPeriod('invest', { p: 'custom', from: fit.dataset.f, to: fit.dataset.t }); renderApp(); };
   const isc = $('#inv-scope');

@@ -1,6 +1,6 @@
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.16.7';
+const APP_VERSION = '0.17.0';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><g transform="translate(256 256) scale(0.928) translate(-262.5 -296.5)"><rect x="104" y="250" width="80" height="96" rx="18" fill="#f6f5f2" opacity=".55"/><rect x="212" y="176" width="80" height="170" rx="18" fill="#f6f5f2" opacity=".8"/><rect x="320" y="96" width="80" height="250" rx="18" fill="#f6f5f2" opacity="1"/><g transform="rotate(-6 256 384)"><rect x="100.0" y="320.0" width="336" height="164" rx="21.3" fill="#c9962e"/><rect x="88.0" y="302.0" width="336" height="164" rx="21.3" fill="#f2c14e"/><rect x="101.0" y="315.0" width="310" height="138" rx="12.8" fill="none" stroke="#1f4d3a" stroke-opacity=".3" stroke-width="6"/><circle cx="256" cy="384" r="50.8" fill="#1f4d3a"/><g fill="none" stroke="#f2c14e" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="8.1" d="M234.2 364.7 L245.1 403.3 L256.0 372.8 L266.9 403.3 L277.8 364.7"/><path stroke-width="5.0" d="M227.3 379.0 H284.7 M227.3 389.0 H284.7"/></g><circle cx="135.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/><circle cx="377.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/></g></g></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -98,6 +98,7 @@ function ensureStore(st) {
   st.snapshots ||= []; st.bsImports ||= []; st.bsLedger ||= []; st.bsReview ||= {};
   st.bsConfig = { accounts: {}, manual: [], ...(st.bsConfig || {}) };
   st.broker = { rows: [], files: [], stmt: {}, flags: {}, ...(st.broker || {}) };
+  st.etf ||= { accts: [], warn: [], at: null, file: null };
   st.settings = { ...DEFAULT_SETTINGS, ...(st.settings || {}) };
   return st;
 }
@@ -112,9 +113,9 @@ async function persist() {
 
 // ───────── 드라이브 동기화 ─────────
 // 흐름: ① 자료 넣기(원본 파일 → 이 기기) ② 드라이브에 저장(이 기기 → DAZZ.json, 자동) ③ 불러오기(DAZZ.json → 다른 기기)
-const COUNT_LABEL = { tx: '가계부 거래', snaps: '뱅샐 자산 스냅샷', ledger: '뱅샐 내역', props: '부동산', events: '부동산 거래 이력', broker: '증권사 거래' };
+const COUNT_LABEL = { tx: '가계부 거래', snaps: '뱅샐 자산 스냅샷', ledger: '뱅샐 내역', props: '부동산', events: '부동산 거래 이력', broker: '증권사 거래', etf: 'ETF쇼핑 거래' };
 function storeCounts(st) {
-  return { tx: st?.transactions?.length || 0, snaps: st?.snapshots?.length || 0, ledger: st?.bsLedger?.length || 0, props: st?.estate?.props?.length || 0, events: st?.estate?.events?.length || 0, broker: st?.broker?.rows?.length || 0 };
+  return { tx: st?.transactions?.length || 0, snaps: st?.snapshots?.length || 0, ledger: st?.bsLedger?.length || 0, props: st?.estate?.props?.length || 0, events: st?.estate?.events?.length || 0, broker: st?.broker?.rows?.length || 0, etf: (st?.etf?.accts || []).reduce((n, a) => n + a.trades.length, 0) };
 }
 /** 드라이브에 있던 자료가 이 기기에는 없거나 크게 줄어든 항목 */
 function lostParts(local, remote) {
@@ -600,13 +601,13 @@ function renderApp() {
   const st = S.store;
   if (ALIAS[S.view]) { const a = ALIAS[S.view]; S.view = a[0]; if (a[1]) (S.ui.sub ||= {})[a[0]] = a[1]; }
   if (!TABS.some((t) => t.k === S.view)) S.view = 'home';
-  if (!st.transactions.length && !st.snapshots.length && !(st.broker.rows.length && S.view === 'invest') && S.view !== 'estate') { if (S.view !== 'data') (S.ui.sub ||= {}).data = 'import'; S.view = 'data'; }
-  if (!st.transactions.length && !st.snapshots.length && S.view === 'invest') (S.ui.sub ||= {}).invest = 'broker';
+  if (!st.transactions.length && !st.snapshots.length && !((st.broker.rows.length || st.etf.accts.length) && S.view === 'invest') && S.view !== 'estate') { if (S.view !== 'data') (S.ui.sub ||= {}).data = 'import'; S.view = 'data'; }
+  if (!st.transactions.length && !st.snapshots.length && !st.etf.accts.length && S.view === 'invest' && !S.ui.sub?.invest) (S.ui.sub ||= {}).invest = 'broker';
   const months = [...new Set(st.transactions.map((t) => t.month))].sort();
   if (!S.ui.month || !months.includes(S.ui.month)) S.ui.month = months.at(-1) || null;
   if (S.ui.spendMonth && !months.includes(S.ui.spendMonth)) S.ui.spendMonth = months.at(-1) || '';
   if (S.ui.spendMonth === null) S.ui.spendMonth = months.at(-1) || '';
-  const hasPane = !!(st.transactions.length || st.snapshots.length || st.broker.rows.length);
+  const hasPane = !!(st.transactions.length || st.snapshots.length || st.broker.rows.length || st.etf.accts.length);
   const navX = document.querySelector('.topbar .tabs')?.scrollLeft || 0;  // 화면을 다시 그려도 상단 메뉴 가로 스크롤 위치 유지
   $('#root').innerHTML = `
   <div class="shell">
@@ -852,6 +853,7 @@ async function ingest(items) {
       }
       const { rows, sheetName, sheetNames } = await readXlsxRows(it.buffer);
       if (sheetNames.includes('뱅샐현황')) { await loadBanksalad({ ...base, buffer: it.buffer }, null); continue; }
+      if (isEtfWorkbook(sheetNames)) { S.pendingEtf = { ...base, ...(await readEtfShopping(it.buffer, sheetNames)) }; continue; }
       const r = parseTransactions(rows, it.name);
       txFiles.push({ ...base, kind: '편한가계부 엑셀', sheetName, ok: r.ok, error: r.error, transactions: r.transactions });
     } catch (err) {
@@ -1094,14 +1096,32 @@ function ingestCard() {
     <label class="drop" id="drop">
       <input type="file" id="file" accept=".xlsx,.mmbak,.zip,.pdf" multiple hidden>
       <b>파일을 끌어다 놓거나 눌러서 선택</b>
-      <span class="muted">편한가계부 백업(.mmbak)·엑셀(.xlsx), 뱅크샐러드 ZIP, 증권사 거래내역 PDF를 자동으로 구분합니다. 파일은 이 기기 안에서만 읽고 원본은 보관하지 않습니다.</span>
+      <span class="muted">편한가계부 백업(.mmbak)·엑셀(.xlsx), 뱅크샐러드 ZIP, 증권사 거래내역 PDF, ETF쇼핑 포트폴리오 엑셀을 자동으로 구분합니다. 파일은 이 기기 안에서만 읽고 원본은 보관하지 않습니다.</span>
     </label>
-    ${bsHtml}${txHtml}${brHtml}
+    ${bsHtml}${txHtml}${brHtml}${etfPendingHtml()}
     <div class="row mt-s"><button id="src-check">드라이브 새 파일 확인·반영</button>
       <label class="check inline"><input type="checkbox" id="auto-src" ${pr.autoSources !== false ? 'checked' : ''}> 드라이브와 맞출 때 드라이브에 올라온 새 편한가계부 백업·뱅샐·증권사 PDF를 자동 반영</label></div>
     ${st.settings.pdfPassword ? '<p class="muted small">증권사 PDF 비밀번호를 기억하고 있습니다(PIN으로 암호화 보관). <button class="link" id="pdf-forget">잊기</button></p>' : ''}
     ${st.settings.bsPassword ? '<p class="muted small">뱅크샐러드 비밀번호를 기억하고 있습니다(자동 반영에 사용). <button class="link" id="bs-forget">잊기</button></p>' : '<p class="muted small">자동 반영하려면 뱅샐 파일을 한 번 열 때 "비밀번호 기억"을 체크하세요.</p>'}
   </section>`;
+}
+function etfPendingHtml() {
+  const p = S.pendingEtf;
+  if (!p) return '';
+  const who = S.users.find((u) => u.id === S.uid)?.name || '지금 로그인한 사람';
+  const nT = p.accts.reduce((n, a) => n + a.trades.length, 0);
+  return `<div class="preview" id="etf-preview"><h3>ETF쇼핑 포트폴리오 미리보기 <span class="muted small">${esc(p.name)}</span></h3>
+    <p class="note warn">이 자료는 <b>${esc(who)}</b>의 투자 자료로 저장됩니다. 다른 사람 자료라면 취소하고 그 사람으로 로그인해서 올려 주세요.</p>
+    <div class="scroll"><table class="tbl num"><thead><tr><th>계좌</th><th>구분</th><th>거래</th><th>기간</th><th>보유 종목</th></tr></thead><tbody>
+    ${p.accts.map((a) => `<tr><td>${esc(a.name)}</td><td>${esc(a.owner)}</td><td>${nf.format(a.trades.length)}</td><td class="nowrap">${a.trades.length ? `${a.trades[0].d} ~ ${a.trades.at(-1).d}` : '-'}</td><td>${a.hold.length}</td></tr>`).join('')}
+    </tbody></table></div>
+    <ul class="plan muted small"><li>계좌 이름 앞에 '이름)'이 붙은 계좌(예: 시환) 키움_연금)는 그 이름으로 묶어 따로 볼 수 있습니다.</li>
+      <li>ETF쇼핑 파일은 전체 기록이 들어 있어, 저장하면 이전에 올린 ETF쇼핑 자료를 통째로 바꿉니다.</li>
+      <li>월말 평가는 월말 보유 수량 × 그 달 마지막 거래일 종가로 계산합니다. 이 자료에는 예수금·입출금·배당이 없어 해당 항목은 '자료 없음'으로 표시합니다.</li>
+      ${p.accts.some((a) => a.weekend) ? `<li>주말 날짜 거래가 있습니다(${esc([...new Set(p.accts.flatMap((a) => a.weekend || []))].slice(0, 3).join(', '))}). 기존 보유분을 한 번에 옮겨 적은 날로 보고 그대로 씁니다.</li>` : ''}</ul>
+    ${p.warn.length ? `<p class="warn small">점검 필요: ${p.warn.map(esc).join(' / ')}</p>` : ''}
+    <div class="row"><button class="primary" id="etf-ok" ${nT ? '' : 'disabled'}>저장 (${p.accts.length}개 계좌 · 거래 ${nf.format(nT)}건)</button><button class="ghost" id="etf-cancel">취소</button></div>
+  </div>`;
 }
 function brokerPendingHtml() {
   const list = S.pendingBroker || [];
@@ -1204,6 +1224,15 @@ function bindIngest() {
     renderApp(); $('#pdf-preview')?.scrollIntoView({ block: 'start' });
   };
   if ($('#pdf-cancel')) $('#pdf-cancel').onclick = () => { S.pendingBroker = null; renderApp(); };
+  if ($('#etf-cancel')) $('#etf-cancel').onclick = () => { S.pendingEtf = null; renderApp(); };
+  if ($('#etf-ok')) $('#etf-ok').onclick = async () => {
+    const p = S.pendingEtf;
+    st.etf = { accts: p.accts, warn: p.warn, at: new Date().toISOString(), file: p.name };
+    S.imCache = null; S.pendingEtf = null;
+    await persist();
+    toast(`ETF쇼핑 ${p.accts.length}개 계좌를 반영했습니다.`, 'ok');
+    go('invest', 'sum');
+  };
   if ($('#pdf-ok')) $('#pdf-ok').onclick = async () => {
     const ok = S.pendingBroker.filter((x) => x.ok);
     saveBrokerFiles(ok);
@@ -1518,4 +1547,4 @@ window.addEventListener('resize', () => { const n = window.innerWidth < 860; if 
 })();
 
 // 자동 점검(e2e)에서만 내부 상태에 접근: 테스트가 localStorage에 sa-test를 넣었을 때만 연다
-try { if (localStorage.getItem('sa-test')) window.__sa = { get S() { return S; }, Sync, persist, renderApp }; } catch { /* 저장소 접근 불가 */ }
+try { if (localStorage.getItem('sa-test')) window.__sa = { get S() { return S; }, Sync, persist, renderApp, investMonthly: () => investMonthly() }; } catch { /* 저장소 접근 불가 */ }

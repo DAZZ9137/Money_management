@@ -241,6 +241,13 @@ function summaryPane() {
     out.push(paneRows('월평균', [['수입', man(T.i / n)], ['지출', man(T.e / n)], ['저축', sMan((T.i - T.e) / n), tone(T.i - T.e)]]));
     if (sum) out.push(paneRows(`현재 잔액 · ${ym(sum.month)}`, [['현금·저축', man(sum.groups.현금성 + sum.groups.저축)]]));
   } else if (v === 'invest') {
+    const M = typeof investMonthly === 'function' ? investMonthly() : null;
+    if (M?.accts.length) {
+      const R = imCombine(M.accts), e = R.at(-1);
+      head(`월말 평가 · ${ym(e.ym)}${e.ym === curMonth() ? ' 진행 중' : ''}`);
+      out.push(paneCard('지금 가치', `${man(e.total)}원`, e.cash != null ? `주식 ${man(e.val)} · 예수금 ${man(e.cash)}` : '주식 평가 · 예수금 자료 없음', 'pn-hero'));
+      out.push(paneRows('계좌 전체 기준', [[e.dep != null ? '넣은 돈' : '매입원금', man(e.dep ?? e.cost)], [e.dep != null ? '계좌 수익률' : '보유 종목 수익률', sPct(e.dep != null ? (e.total / e.dep - 1) * 100 : (e.val / e.cost - 1) * 100), tone(e.dep != null ? e.total - e.dep : e.val - e.cost)], ['누적 실현손익', sMan(e.cumReal), tone(e.cumReal)]]));
+    }
     head(`현재 상태 · ${asOf || '-'}`);
     if (sum) {
       const cash = sum.items.filter((i) => i.kind === '예수금' && !i.excluded).reduce((s, i) => s + i.value, 0);
