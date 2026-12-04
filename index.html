@@ -3014,7 +3014,7 @@ const basisNote = (text) => `<p class="muted small basis">${text} ${whyBtn('basi
 
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.16.1';
+const APP_VERSION = '0.16.2';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><g transform="translate(256 256) scale(0.928) translate(-262.5 -296.5)"><rect x="104" y="250" width="80" height="96" rx="18" fill="#f6f5f2" opacity=".55"/><rect x="212" y="176" width="80" height="170" rx="18" fill="#f6f5f2" opacity=".8"/><rect x="320" y="96" width="80" height="250" rx="18" fill="#f6f5f2" opacity="1"/><g transform="rotate(-6 256 384)"><rect x="100.0" y="320.0" width="336" height="164" rx="21.3" fill="#c9962e"/><rect x="88.0" y="302.0" width="336" height="164" rx="21.3" fill="#f2c14e"/><rect x="101.0" y="315.0" width="310" height="138" rx="12.8" fill="none" stroke="#1f4d3a" stroke-opacity=".3" stroke-width="6"/><circle cx="256" cy="384" r="50.8" fill="#1f4d3a"/><g fill="none" stroke="#f2c14e" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="8.1" d="M234.2 364.7 L245.1 403.3 L256.0 372.8 L266.9 403.3 L277.8 364.7"/><path stroke-width="5.0" d="M227.3 379.0 H284.7 M227.3 389.0 H284.7"/></g><circle cx="135.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/><circle cx="377.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/></g></g></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -3314,9 +3314,21 @@ function syncLine() {
   const d = S.profile?.drive || {};
   const label = { ok: `드라이브 저장됨 ${fmtTime(d.lastSync)}`, busy: Sync.msg, pending: '드라이브 저장 안 됨', login: '구글 로그인 필요', conflict: '드라이브와 내용 다름', choose: '불러올지 선택 필요', needpin: 'PIN 확인 필요', error: '드라이브 오류' }[Sync.state] || '드라이브';
   const btn = { pending: '지금 저장', login: '로그인', conflict: '확인', choose: '확인', needpin: '확인', error: '다시 시도', ok: '새로 확인' }[Sync.state];
-  return `<div id="sync-line" class="sync ${Sync.state} small" title="구글드라이브: ${esc(Sync.msg || label)}"><span class="dot"></span><span class="sync-label">${esc(label)}</span>${btn ? `<button class="link" id="sync-btn">${btn}</button>` : ''}</div>`;
+  const save = Sync.connected() && !Sync.viewOnly() && Sync.state === 'ok' ? '<button class="link" id="save-btn" title="이 기기의 지금 내용을 바로 드라이브에 저장합니다">지금 저장</button>' : '';
+  return `<div id="sync-line" class="sync ${Sync.state} small" title="구글드라이브: ${esc(Sync.msg || label)}"><span class="dot"></span><span class="sync-label">${esc(label)}</span>${save}${btn ? `<button class="link" id="sync-btn">${btn}</button>` : ''}</div>`;
+}
+/** 수정한 기기에서 마지막 내용을 바로 드라이브에 올린다. 다른 기기가 먼저 저장했으면 덮어쓰지 않고 선택 화면으로. */
+function saveNow() {
+  withDrive(async () => {
+    S.profile.drive.dirty = true; await Sync.saveProfile();
+    await Sync.push();
+    if (Sync.state === 'ok') toast(`드라이브에 저장했습니다 (${fmtTime(S.profile.drive.lastSync)}). 다른 기기는 '새로 확인'이나 앱을 다시 열면 바로 보입니다.`, 'ok');
+    else if (Sync.state === 'conflict') { S.view = 'data'; (S.ui.sub ||= {}).data = 'drive'; renderApp(); }
+  });
 }
 function bindSyncLine() {
+  const sb = $('#save-btn');
+  if (sb) sb.onclick = () => saveNow();
   const b = $('#sync-btn');
   if (!b) return;
   b.onclick = () => {
@@ -4244,8 +4256,8 @@ function driveCard() {
       ${Sync.state === 'needpin' ? `<div class="choose"><p><b>${Sync.remote?.restore ? '이 저장본을 만들 때의 PIN' : '드라이브 파일을 저장했던 PIN'}</b>을 입력하세요. 이 기기에서 새로 만든 PIN과 다를 수 있습니다.</p>
         <form id="drv-pin" class="inline-form"><div id="sec-host-drv"></div><button class="primary">확인</button></form>
         <p class="muted small">${Sync.remote?.restore ? '되돌린 뒤에도 이 기기의 PIN은 그대로입니다.' : '확인되면 이 기기의 잠금도 같은 PIN으로 바뀝니다.'} 확인 전까지는 드라이브에 저장하지 않습니다.</p></div>` : ''}
-      <div class="row"><button id="drv-sync">지금 드라이브와 맞추기</button><button class="ghost" id="drv-off">연결 해제</button></div>
-      <p class="muted small">'맞추기'는 이 기기에서 바꾼 게 있으면 저장하고, 다른 기기가 저장한 게 있으면 불러옵니다. 둘 다 바뀌었으면 고르게 합니다.</p>`;
+      <div class="row">${Sync.viewOnly() ? '' : '<button class="primary" id="drv-save">지금 드라이브에 저장</button>'}<button id="drv-sync">지금 드라이브와 맞추기</button><button class="ghost" id="drv-off">연결 해제</button></div>
+      <p class="muted small">${Sync.viewOnly() ? '' : "'지금 저장'은 이 기기의 마지막 내용을 바로 드라이브에 올립니다(평소에도 고칠 때마다 자동 저장됩니다). "}'맞추기'는 이 기기에서 바꾼 게 있으면 저장하고, 다른 기기가 저장한 게 있으면 불러옵니다. 둘 다 바뀌었으면 고르게 합니다.</p>`;
   }
   return `<section class="card" id="drive-card">
     <h2>② 드라이브에 저장 · ③ 불러오기</h2>${body}
@@ -4272,6 +4284,7 @@ function bindDriveCard() {
   if (cf) cf.onsubmit = (e) => { e.preventDefault(); Drive.setClientId(e.target.cid.value); toast('클라이언트 ID를 저장했습니다.', 'ok'); renderApp(); };
   on('#drv-connect', () => withDrive(() => Sync.connect()));
   on('#drv-sync', () => syncNow());
+  on('#drv-save', () => saveNow());
   on('#drv-off', async () => { if (confirm('드라이브 연결을 해제합니다. 드라이브의 파일은 지우지 않습니다. 계속할까요?')) await Sync.disconnect(); });
   on('#drv-take', () => withDrive(async () => { await Sync.adopt(Sync.remote.doc, Sync.remote.modifiedTime); }));
   on('#drv-keep', () => withDrive(() => Sync.overwriteRemote()));
