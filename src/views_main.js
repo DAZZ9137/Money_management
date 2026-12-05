@@ -159,18 +159,12 @@ function cashAccounts(el) {
 
 // ───────── 투자 ─────────
 function viewInvestTab(main, months) {
-  const { cur, el } = tabShell(main, 'invest', '투자', [['sum', '요약'], ['hold', '보유·구성'], ['perf', '성과 지표'], ['broker', '증권사 실적'], ['market', '시장 지표']],
-    '요약 = 고른 기간의 흐름 · 보유·구성 = 지금 가진 종목 · 성과 지표 = 수익률·점검 · 증권사 실적 = 거래내역 PDF 기준');
-  if (cur === 'broker') viewBroker(el);
-  else if (cur === 'sum') viewInvestSummary(el, months);
+  const { cur, el } = tabShell(main, 'invest', '투자', [['sum', '투자 요약'], ['anal', '현황 분석'], ['trade', '매매 이력'], ['market', '시장 지표'], ['hold', '보유·구성(뱅샐)'], ['broker', '증권사 실적'], ['perf', '성과 지표(뱅샐)']]);
+  main.classList.add('krc');
+  if (cur === 'sum' || cur === 'anal' || cur === 'trade' || cur === 'market') IV.mount(el, { sum: 'sum', anal: 'anal', trade: 'trade', market: 'mkt' }[cur]);
+  else if (cur === 'broker') viewBroker(el);
   else if (cur === 'hold') { viewInvest(el, months); el.insertAdjacentHTML('beforeend', `${linkRow('stockKR', '국내')}${linkRow('stockUS', '해외')}${linkRow('coin', '코인')}`); }
-  else if (cur === 'perf') investTrend(el);
-  else {
-    el.innerHTML = `${marketCards(['국내', '해외', '환율·원자재'])}
-    <details class="card"><summary>실시간 위젯 (TradingView · 해외·코인·환율)</summary>${marketCard(['미국', '코인', '환율', '원자재'], '실시간 시세 위젯', 560)}</details>
-    ${linkRow('stockKR', '국내')}${linkRow('stockUS', '해외')}${linkRow('coin', '코인')}`;
-    bindMarket();
-  }
+  else { el.innerHTML = '<div id="inv-trend"></div><div id="inv-bs"></div>'; investTrend($('#inv-trend')); viewInvestSummary($('#inv-bs'), months, { bangsal: true }); }
 }
 /** 투자 평가액·원금 시계열: 자산현황 시트(과거) + 뱅샐 스냅샷(매달) */
 function investSeries() {

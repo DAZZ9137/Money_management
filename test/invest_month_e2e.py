@@ -16,25 +16,35 @@ SEED = """async () => { const { S, persist } = window.__sa; const A = 'mirae:00�
   S.store.etf = { at: '2026-12-01', file: 't.xlsx', warn: [], accts: [
     { id: 'etf:미래 ISA', name: '미래 ISA', owner: '본인', hold: [], trades: [{ mk: 'KR', code: '005930', n: '삼성전자', side: 'B', px: 200000, q: 2, d: '2026-04-15' }] },
     { id: 'etf:시환) 키움', name: '시환) 키움', owner: '시환', hold: [], trades: [{ mk: 'KR', code: '005930', n: '삼성전자', side: 'B', px: 200000, q: 1, d: '2026-07-04' }] }] };
-  await persist(); S.view = 'invest'; S.ui.sub = { invest: 'sum' }; window.__sa.renderApp(); }"""
+  await persist(); S.view = 'invest'; S.ui.sub = { invest: 'anal' }; window.__sa.renderApp(); }"""
 with sync_playwright() as pw:
     b = pw.chromium.launch(executable_path='/usr/bin/google-chrome'); ctx = b.new_context(viewport={'width': 1360, 'height': 900})
     ctx.add_init_script("localStorage.setItem('sa-test','1')"); p = ctx.new_page(); p.on('pageerror', lambda e: errors.append(str(e)))
     p.goto(f'http://localhost:{PORT}/index.html'); p.fill('input[name=pin]', '2580'); p.fill('input[name=pin2]', '2580'); p.click('button[type=submit]'); p.wait_for_selector('.shell')
-    p.evaluate(SEED); p.wait_for_selector('#im-owner', timeout=20000)
+    p.evaluate(SEED); p.wait_for_selector('#ivr', timeout=30000); p.wait_for_timeout(800)
     px = p.evaluate("(() => { const P = window.__sa.S.prices.data; const i = P.months.indexOf('2026-03'); return P.kr['005930'][i]; })()")
     # PDF 계좌만: 3월말 = 6주 × 3월 종가 + 예수금 230만, 넣은 돈 300만
-    p.select_option('#im-acct', 'mirae:00…0001'); p.wait_for_timeout(300)
-    p.click('details.card >> text=월말 숫자 표'); tbl = p.inner_text('details.card >> nth=0')
     exp = round(6 * px + 2300000)
     v = p.evaluate("(() => { const M = window.__sa.investMonthly(); const a = M.accts.find((x) => x.id.startsWith('mirae')); const o = a.out.find((x) => x.ym === '2026-03'); return [o.val + o.cash, o.cost, o.dep, o.realized]; })()")
     check(abs(v[0] - exp) < 1, f'3월말 계좌 총액 = 6주×종가 + 예수금 ({v[0]:,.0f} = {exp:,.0f})')
     check(abs(v[1] - 900000) < 1 and abs(v[3] - 200000) < 1, f'매도 후 매입원금 90만·실현손익 +20만 ({v[1]:,.0f}, {v[3]:,.0f})')
-    check('넣은 돈' in p.inner_text('.kpis') and '300만원' in p.inner_text('.kpis'), '넣은 돈 300만 표시')
-    p.click('#im-owner [data-o="시환"]'); p.wait_for_timeout(300)
-    k = p.inner_text('.kpis'); check('매입원금' in k and '20만원' in k and '자료 없음' in k, '시환만: 매입원금 20만 · 예수금 자료 없음')
-    p.click('#im-owner [data-o="all"]'); p.wait_for_timeout(300)
-    check(p.locator('#im-acct option').count() == 4, '전체: 계좌 3개 + 전체 선택')
+    # 현황 분석 · 보유 종목
+    check(p.locator('#iv-tabs [data-tab=hold]').count() == 1, '현황 분석 내부 탭(보유 종목) 표시')
+    t = p.inner_text('#iv-view'); check('삼성전자' in t and '평가금액' in t, '보유 종목 표에 삼성전자')
+    check(p.locator('#iv-fo option').count() == 3, '명의자 선택: 전체·본인·시환')
+    p.select_option('#iv-fo', '시환'); p.wait_for_timeout(300)
+    check(p.locator('#iv-fa option').count() == 2, '시환만: 계좌 1개 + 전체')
+    p.select_option('#iv-fo', 'all'); p.wait_for_timeout(300)
     p.screenshot(path=f'{OUT}/invest_month.png', full_page=True)
+    # 투자 요약: 계좌별 현황 표
+    p.click('.subtabs button[data-sub=sum]'); p.wait_for_selector('#iv-view section.card')
+    t = p.inner_text('#iv-view'); check('미래 ISA' in t and '시환) 키움' in t, '요약: 계좌별 현황에 모든 계좌')
+    p.click('#iv-tabs [data-tab=own]'); p.wait_for_timeout(300); t = p.inner_text('#iv-view'); check('시환' in t and '본인' in t, '요약: 명의자별 카드')
+    # 매매 이력: 3월 매도 1건, 실현손익 +20만
+    p.click('.subtabs button[data-sub=trade]'); p.wait_for_selector('#iv-view section.card'); p.click('#ivr [data-per=all]'); p.wait_for_timeout(300)
+    tt = p.inner_text('#iv-view'); check('삼성전자' in tt and '매도' in tt and '+20만' in tt, '매매 이력: 매도 1건 · 실현손익 +20만')
+    # 시장 지표
+    p.click('.subtabs button[data-sub=market]'); p.wait_for_timeout(1500)
+    check('국내' in p.inner_text('#iv-view') and p.locator('#ivr .mkc').count() >= 10, '시장 지표 카드 표시')
     b.close()
 print('ERRORS:', errors or '없음'); print('모두 통과' if not fails and not errors else f'실패 {len(fails)}')

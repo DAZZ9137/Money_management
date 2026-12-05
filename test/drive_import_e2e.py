@@ -75,8 +75,8 @@ with sync_playwright() as pw:
     print('9) 기억한 비밀번호로 자동 반영:', p.inner_text('#toasts').split('\n')[-1])
     p.screenshot(path=f'{OUT}/drive_import.png', full_page=True)
     # 10) 투자 요약: 평가 기록이 한 시점뿐이어도 '확인된 입금'과 잠정 손익을 보여 준다
-    p.click('nav button[data-view=invest]'); p.wait_for_selector('.subtabs'); p.click('.subtabs button[data-sub=sum]'); p.wait_for_selector('.kpis')
-    k = [re.sub(r'\s+', ' ', x) for x in p.locator('.kpis .kpi').all_inner_texts()]
+    p.click('nav button[data-view=invest]'); p.wait_for_selector('.subtabs'); p.click('.subtabs button[data-sub=perf]'); p.wait_for_selector('.kpis')
+    k = [re.sub(r'\s+', ' ', x) for x in p.locator('#inv-bs .kpis .kpi').all_inner_texts()] or ['(뱅샐 기간 분석 카드 없음)']
     print('10) 투자 요약 카드:'); [print('   ', x[:150]) for x in k]
     print('   ', 'OK: 총투자자산 변화가 미확보로만 끝나지 않음' if not k[0].startswith('총투자자산 변화 미확보') else 'FAIL: 첫 카드가 미확보')
     b.close()

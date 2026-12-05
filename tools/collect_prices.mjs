@@ -27,13 +27,14 @@ const toRow = (byMonth) => months.map((ym) => (byMonth[ym] != null ? byMonth[ym]
 
 // ── 국내 종목 목록 ──
 let krEtf = [];
+const krMkt = {}; // 종목코드 → KOSPI·KOSDAQ (ETF는 유가증권시장 상장이라 KOSPI)
 async function krList() {
   const codes = new Map();
   for (const mk of ['KOSPI', 'KOSDAQ']) {
     for (let p = 1; p < 60; p++) {
       const j = await get(`https://m.stock.naver.com/api/stocks/marketValue/${mk}?page=${p}&pageSize=100`);
       const list = j?.stocks || [];
-      for (const s of list) if (s.itemCode) codes.set(s.itemCode, s.stockName || '');
+      for (const s of list) if (s.itemCode) { codes.set(s.itemCode, s.stockName || ''); krMkt[s.itemCode] = mk; }
       if (list.length < 100) break;
     }
   }
@@ -80,12 +81,15 @@ async function usList() {
   if (n < 400) throw new Error('S&P500 목록을 받지 못했습니다.');
   return [...set];
 }
+const usEx = {}; // 미국 종목 → NASDAQ·NYSE(뉴욕증권거래소·NYSE Arca 포함)
 async function usMonthly(sym) {
   for (const host of ['query1', 'query2']) {
     const j = await get(`https://${host}.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=3y&interval=1d`, 'json', 2);
     const r = j?.chart?.result?.[0];
     if (!r?.timestamp) continue;
     const by = {}, c = r.indicators?.quote?.[0]?.close || [];
+    const ex = r.meta?.exchangeName || r.meta?.fullExchangeName || '';
+    usEx[sym] = /^(NMS|NGM|NCM|NAS)/i.test(ex) || /nasdaq/i.test(ex) ? 'NASDAQ' : ex ? 'NYSE' : undefined;
     r.timestamp.forEach((t, i) => { if (c[i] != null) by[new Date(t * 1000).toISOString().slice(0, 7)] = Math.round(c[i] * 10000) / 10000; }); // 같은 달의 마지막 거래일 값이 남는다
     return by;
   }
@@ -105,6 +109,8 @@ async function main() {
   krCodes.forEach((c, i) => { if (krRows[i].some((v) => v != null)) { out.kr[c] = krRows[i]; out.krName[c] = kr.get(c); } });
   us.forEach((s, i) => { if (usRows[i].some((v) => v != null)) out.us[s] = usRows[i]; });
   out.krEtf = krEtf.filter((c) => out.kr[c]);
+  out.krMkt = {}; for (const c of Object.keys(out.kr)) out.krMkt[c] = krMkt[c] || 'KOSPI';
+  out.usEx = {}; for (const s of Object.keys(out.us)) if (usEx[s]) out.usEx[s] = usEx[s];
   out.usEtf = US_ETF.filter((x) => out.us[x] && !/^(SPCX|ARM|RDDT|CRWV|CRCL|CART|RBLX|COIN|HOOD|SOFI|PLTR|SNOW|U|NET|DDOG|CRWD|ZS|MDB|TTD|SHOP|SE|MELI|NU|UBER|LYFT|ABNB|DASH|RIVN|LCID|IONQ|RGTI|QBTS|SOUN|SMCI|MSTR)$/.test(x));
   console.log('저장: 국내', Object.keys(out.kr).length, '미국', Object.keys(out.us).length, '개월', months.length);
   if (Object.keys(out.us).length < 600) throw new Error('미국 시세가 너무 적게 모였습니다.');

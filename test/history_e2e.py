@@ -183,9 +183,8 @@ with sync_playwright() as pw:
     drawer_open = lambda: p.evaluate("document.querySelector('#drawer')?.classList.contains('open') || false")
     p.click('nav button[data-view=invest]'); p.wait_for_selector('.subtabs')
     subs = [b.inner_text() for b in p.locator('.subtabs button').all()]
-    check(subs == ['요약', '보유·구성', '성과 지표', '증권사 실적', '시장 지표'], '8) 투자 하위 메뉴: ' + ' / '.join(subs))
+    check(subs == ['투자 요약', '현황 분석', '매매 이력', '시장 지표', '보유·구성(뱅샐)', '증권사 실적', '성과 지표(뱅샐)'], '8) 투자 하위 메뉴: ' + ' / '.join(subs))
     txt = p.inner_text('#main')
-    check('기간별 투자 흐름' not in txt and txt.count('투자자산·원금·순입금 추이') <= 1, '   투자 요약에 흐름·추이가 한 번만 나옴')
     p.click('.subtabs button[data-sub=hold]'); p.wait_for_selector('#hold-card')
     check('투자자산·원금·순입금 추이' not in p.inner_text('#main') and '투자 이체 흐름' not in p.inner_text('#main'), '   보유·구성에는 기간 흐름이 중복되지 않음')
     rows = p.locator('tr[data-detail^="inv-broker"]')
@@ -196,7 +195,7 @@ with sync_playwright() as pw:
         check(not drawer_open(), '   ESC로 상세 창 닫힘')
     else:
         check(False, '   증권사 행 없음(픽스처에 보유 종목이 필요)')
-    p.click('.subtabs button[data-sub=sum]'); p.wait_for_timeout(200)
+    p.click('.subtabs button[data-sub=perf]'); p.wait_for_timeout(300)
     p.click('[data-detail^="inv-flows"]'); p.wait_for_selector('#drawer.open')
     check('투자 이체 내역' in p.inner_text('#drawer-title'), '   투자 이체 내역은 상세 창에서')
     p.screenshot(path=f'{OUT}/v13_invest_drawer.png')

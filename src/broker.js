@@ -394,7 +394,7 @@ const addFx = (o, cur, k, v) => { (o.fx[cur] ||= { realized: 0, div: 0, buy: 0, 
  * flags[id] = 'ext'|'int'|'skip' 로 입출금 분류를 바꿀 수 있다.
  * 반환: { accts: {acct: {months, positions, stocks, uncovered[], first, last}}, months, years }
  */
-export function analyzeBroker(rows, { flags = {}, opening = {} } = {}) {
+export function analyzeBroker(rows, { flags = {}, opening = {}, trace = null } = {}) {
   const accts = {};
   const byAcct = new Map();
   for (const r of rows) {
@@ -425,17 +425,17 @@ export function analyzeBroker(rows, { flags = {}, opening = {} } = {}) {
       // 1) 수량만 바뀌는 입출고·공모 입고 2) 매수 3) 매도 4) 현금 흐름
       for (const x of day) {
         if (x.t === 'CORP_OUT') { const p = P(x); p.qty -= x.q || 0; }
-        if (x.t === 'CORP_IN') { const p = P(x); p.qty += x.q || 0; }
+        if (x.t === 'CORP_IN') { const p = P(x); if (!(p.qty > 1e-9)) p.openD ||= x.d; p.qty += x.q || 0; }
         if (x.t === 'IPO_PAY') ipo.set(x.c || normName(x.n), (ipo.get(x.c || normName(x.n)) || 0) + x.a);
         if (x.t === 'IPO_REF') ipo.set(x.c || normName(x.n), (ipo.get(x.c || normName(x.n)) || 0) - x.a);
         if (x.t === 'IPO_FEE') ipo.set(x.c || normName(x.n), (ipo.get(x.c || normName(x.n)) || 0) + x.a);
-        if (x.t === 'IPO_IN') { const p = P(x); const c = ipo.get(x.c || normName(x.n)); p.qty += x.q || 0; if (c > 0) { p.cost += c; ipo.delete(x.c || normName(x.n)); } else p.noCost = true; }
+        if (x.t === 'IPO_IN') { const p = P(x); if (!(p.qty > 1e-9)) p.openD = x.d; const c = ipo.get(x.c || normName(x.n)); p.qty += x.q || 0; if (c > 0) { p.cost += c; ipo.delete(x.c || normName(x.n)); } else p.noCost = true; }
       }
       for (const x of day) {
         if (x.t !== 'BUY') continue;
         const fxTrade = x.cur && x.cur !== 'KRW';
         const amt = fxTrade ? x.fa : x.a;
-        const p = P(x); p.qty += x.q; p.cost += amt + (fxTrade ? 0 : x.f);
+        const p = P(x); if (!(p.qty > 1e-9)) p.openD = x.d; p.qty += x.q; p.cost += amt + (fxTrade ? 0 : x.f);
         S(x).buys += amt;
         if (fxTrade) addFx(m, x.cur, 'buy', amt); else { m.buy += x.a; m.fee += x.f; }
         m.trades++;
@@ -451,6 +451,7 @@ export function analyzeBroker(rows, { flags = {}, opening = {} } = {}) {
         if (cov < q - 1e-9) { const miss = q - cov; uncovered.push({ d: x.d, name: x.n, qty: miss, proceeds: Math.round((proceeds * miss) / q), cur: x.cur || 'KRW' }); m.uncovered += (proceeds * miss) / q; }
         p.cost -= avg * cov; p.qty -= cov;
         if (p.qty < 1e-9) { p.qty = 0; p.cost = 0; }
+        if (trace && cov > 0) trace.push({ acct, d: x.d, name: p.name || x.n, code: p.code || x.c || null, cur: x.cur || 'KRW', q: cov, proceeds: (proceeds * cov) / q, avg, realized, left: p.qty, openD: p.openD || null });
         const s = S(x); s.realized += realized; s.sells += fxTrade ? x.fa : x.a;
         const yy = x.d.slice(0, 4), mm7 = x.d.slice(0, 7); s.byYear[yy] = (s.byYear[yy] || 0) + realized; s.byMonth[mm7] = (s.byMonth[mm7] || 0) + realized;
         if (fxTrade) { addFx(m, x.cur, 'sell', x.fa); addFx(m, x.cur, 'realized', realized); }

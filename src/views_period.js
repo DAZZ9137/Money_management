@@ -383,16 +383,16 @@ function investPeriodHtml() {
 }
 
 // ───────── 투자 요약(기간 분석 중심) + 상세 창 ─────────
-function viewInvestSummary(el, months) {
+function viewInvestSummary(el, months, { bangsal = false } = {}) {
   const list = snapSummaries();
-  const monthly = investMonthHtml();
+  const monthly = bangsal ? '' : investSummaryHtml();
   const period = list.length ? investPeriodHtml() : '';
   if (!period && !list.length && !monthly) {
     el.innerHTML = '<section class="card"><h2>투자 데이터가 아직 없습니다</h2><p class="muted">뱅크샐러드 파일을 넣으면 투자 자산 흐름과 보유 현황이 나옵니다. <b>설정 → 데이터</b>에서 넣을 수 있습니다.</p></section>';
     return;
   }
   let now = '';
-  if (list.length) {
+  if (list.length && !monthly) {
     const { snap, sum } = list.at(-1), H = snap.holdings;
     const brokers = holdingsBy(H, (h) => h.broker), top = holdingsBy(H, (h) => h.name).slice(0, 5);
     const chip = (spec, t, v, g, p) => `<button type="button" class="chip-card" ${dAttr(spec)}><span class="cc-t">${esc(t)}</span><span class="cc-v">${man(v)}원</span><span class="cc-s ${tone(g)}">${sMan(g)} (${sPct(p)})</span></button>`;
