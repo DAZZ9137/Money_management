@@ -8,7 +8,7 @@ const ITEMS = [
   ['^KS11', 'KOSPI', '국내', '', 'KOSPI'],
   ['^KS200', '코스피 200', '국내', '', 'KPI200'],
   ['^KQ11', 'KOSDAQ', '국내', '', 'KOSDAQ'],
-  ['^KQ150', '코스닥 150', '국내', '', 'KQ150'],
+  ['^KQ150', '코스닥 150', '국내', '', 'KQ150|KOSDAQ150|KSQ150'],
   ['^GSPC', 'S&P 500', '해외', ''],
   ['^IXIC', '나스닥 종합', '해외', ''],
   ['^NDX', '나스닥 100', '해외', ''],
@@ -73,7 +73,12 @@ async function main() {
     const old = prev[sym]?.series || [];
     let series = null, error = null;
     try { series = await yahoo(sym); } catch (e) { error = `Yahoo: ${e.message}`; }
-    if (!series && naverCode) { try { series = await naver(naverCode); error = null; } catch (e) { error += ` / ${e.message}`; } }
+    // Yahoo가 없거나 몇 개만 주면(예: 코스피 200) 네이버로 보완. 처음이면 10년치(40쪽)를 받는다
+    if ((!series || series.length < 30) && naverCode) {
+      for (const code of naverCode.split('|')) {
+        try { series = await naver(code, old.length > 30 ? 3 : 40); error = null; break; } catch (e) { error = `${error || 'Yahoo 자료 부족'} / ${code}: ${e.message}`; }
+      }
+    }
     const merged = series ? merge(old, series) : old;
     items[sym] = { name, group, unit, series: merged, last: merged.at(-1) || null, prev: merged.at(-2) || null, ...(error ? { error } : {}) };
     console.log(sym, name, merged.length, '개', error ? `실패: ${error}` : 'OK');
