@@ -962,12 +962,10 @@ html.nav-t .topbar .tabs button:not(.nav-pos) { gap: 8px; }
   html:not(.nav-t) .topbar .tabs { gap: 3px; padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); align-items: center; }
   html:not(.nav-t) .topbar .tabs button:not(.nav-pos) { flex: 1 1 0; min-width: 0; flex-direction: row; justify-content: center; height: 36px; padding: 0 1px; border: 1.5px solid color-mix(in srgb, var(--tc) 60%, var(--line)); border-radius: 9px; background: color-mix(in srgb, var(--tc) 6%, var(--panel)); color: var(--ink); font-size: 12px; font-weight: 700; letter-spacing: -.4px; white-space: nowrap; }
   html:not(.nav-t) .topbar .tabs button.on { background: var(--tc); border-color: var(--tc); color: #fff; }
-  html:not(.nav-t) .topbar .tabs .ni { display: none; }
 }
 html.nav-b .topbar .tabs { gap: 4px; padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); align-items: center; }
 html.nav-b .topbar .tabs button:not(.nav-pos) { flex-direction: row; height: 38px; padding: 0 2px; border: 1.5px solid color-mix(in srgb, var(--tc) 60%, var(--line)); border-radius: 10px; background: color-mix(in srgb, var(--tc) 6%, var(--panel)); color: var(--ink); font-size: 13px; font-weight: 700; }
 html.nav-b .topbar .tabs button.on { background: var(--tc); border-color: var(--tc); color: #fff; }
-html.nav-b .topbar .tabs .ni { display: none; }
 @media (max-width: 360px) { html:not(.nav-t) .topbar .tabs button:not(.nav-pos) { font-size: 11px; } }
 /* 긴 체크 문구는 줄바꿈(좁은 화면에서 페이지 폭을 넓혀 화면 전체가 작아 보이던 문제) */
 label.check.inline.wrap-ok { white-space: normal; align-items: flex-start; }
@@ -980,3 +978,7 @@ html, body { overflow-x: clip; }
   .calc-tbl td:first-child, .calc-tbl th:first-child { position: sticky; left: 0; z-index: 1; background: var(--panel); min-width: 112px; max-width: 132px; box-shadow: 4px 0 6px -4px rgba(0,0,0,.15); }
   .calc-tbl th, .calc-tbl td { font-size: 12.5px; }
 }
+
+/* 하단 메뉴에도 위 메뉴와 같은 아이콘(폭 600px 이하 휴대폰에서만 숨김) */
+html:not(.nav-t) .topbar .tabs button:not(.nav-pos), html.nav-b .topbar .tabs button:not(.nav-pos) { gap: 7px; }
+@media (max-width: 600px) { .topbar .tabs .ni { display: none !important; } }
