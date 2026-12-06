@@ -121,7 +121,7 @@ function viewAsset(main, months, opts = {}) {
   const base = (snapSummaries().find((x) => x.sum.month === sum.month) || { sum }).sum;
   const raw = lensSum(base, estOn);
   const lensOn = estateLens(base, {}), lensCur = raw.lens, allOn = estOn.own && estOn.lease, lensOff = estateLens(base, { own: false });
-  const own = { full: lensOn, mine: allOn ? lensOff : lensCur, cmpLabel: allOn ? '보유 부동산 제외' : '지금 보기', allOn, shares: lensOn.shares, props: S.store.estate?.props || [] };
+  const own = { cols: [lensOn, lensOff, estateLens(base, { lease: false }), estateLens(base, { own: false, lease: false })], cur: estOn.own ? (estOn.lease ? 0 : 2) : (estOn.lease ? 1 : 3), shares: lensOn.shares, props: S.store.estate?.props || [] };
   const cover = fs.expense ? raw.liquid / fs.expense : null;
   const debtRatio = raw.assets ? (raw.debt / raw.assets) * 100 : 0;
   const finGroups = shownGroups.filter((g) => !['부동산', '차량·동산'].includes(g));
@@ -171,24 +171,24 @@ function viewAsset(main, months, opts = {}) {
 }
 /** 자산·부채 계산: '모두 포함(100%)'과 '보유 부동산 제외'(또는 지금 보기)를 나란히 — 지분은 참고로만 표시 */
 function calcCard(own, mi, debtRatio, estOn) {
-  const { full: F, mine: M, allOn } = own;
-  const c1 = allOn ? ' cur' : '', c2 = allOn ? '' : ' cur';
-  const row = (label, f, m, cls = '', sub = '') => `<tr class="${cls}"><td>${label}${sub ? `<div class="muted small">${sub}</div>` : ''}</td><td class="r nowrap${c1}">${man(f)}</td><td class="r nowrap${c2}">${m ? man(m) : '<span class="muted">-</span>'}</td></tr>`;
+  const C = own.cols, F = C[0], HEAD = ['모두 포함', '보유 부동산 제외', '거주 부동산 제외', '둘 다 제외'];
+  const cc = (k) => (k === own.cur ? ' cur' : '');
+  const row = (label, key, cls = '', sub = '') => `<tr class="${cls}"><td>${label}${sub ? `<div class="muted small">${sub}</div>` : ''}</td>${C.map((L, k) => `<td class="r nowrap${cc(k)}">${L[key] ? man(L[key]) : '<span class="muted">-</span>'}</td>`).join('')}</tr>`;
   const joint = own.shares.length ? own.shares.map((x) => `${esc(x.name)} ${x.share}%`) : own.props.filter((p) => p.myShare > 0 && p.myShare < 100).map((p) => `${esc(p.name)} ${p.myShare}%`);
   const jointTxt = joint.length ? `공동명의 지분 ${[...new Set(joint)].join(', ')} · 참고용(계산은 100%)` : '';
   return `<section class="card flush calc">
-    <div class="pad"><h2>자산·부채 계산 <span class="muted small">단위: 원 · 지금 보는 기준은 진하게 표시</span> ${whyBtn('calc', '계산 방법')}</h2></div>
-    <div class="scroll"><table class="tbl num calc-tbl"><thead><tr><th></th><th class="r${c1}">모두 포함 <span class="muted small">100%</span></th><th class="r${c2}">${own.cmpLabel}</th></tr></thead><tbody>
-      ${row('금융자산', F.fin, M.fin, '', '현금·저축·투자·연금·보험')}
-      ${row('보유 부동산', F.estate, M.estate, '', jointTxt)}
-      ${F.lease ? row('거주 전세보증금', F.lease, M.lease, '', '내가 낸 보증금 · 돌려받을 돈') : ''}
-      ${row('차량·기타', F.etc, M.etc)}
-      ${row('총자산', F.assets, M.assets, 'sum')}
-      ${row('대출·카드 등 금융부채', F.loans, M.loans, '', `월 이자 약 ${man(mi)}원 (전체 대출 기준)`)}
-      ${F.leaseLoans ? row('전세대출', F.leaseLoans, M.leaseLoans, '', '거주 전세보증금과 한 묶음') : ''}
-      ${row('받은 보증금', F.deposits, M.deposits, '', '세입자에게 돌려줄 돈 · 보유 부동산과 한 묶음')}
-      ${row('총부채', F.debt, M.debt, 'sum neg')}
-      ${row('순자산', F.net, M.net, 'sum total')}
+    <div class="pad"><h2>자산·부채 계산 <span class="muted small">단위: 원 · 모두 100% 기준 · 홈 스위치로 고른 칸이 진하게 표시</span> ${whyBtn('calc', '계산 방법')}</h2></div>
+    <div class="scroll"><table class="tbl num calc-tbl"><thead><tr><th></th>${HEAD.map((h, k) => `<th class="r${cc(k)}">${h}${k === own.cur ? '<div class="muted small">지금 보기</div>' : ''}</th>`).join('')}</tr></thead><tbody>
+      ${row('금융자산', 'fin', '', '현금·저축·투자·연금·보험')}
+      ${row('보유 부동산', 'estate', '', jointTxt)}
+      ${F.lease ? row('거주 전세보증금', 'lease', '', '내가 낸 보증금 · 돌려받을 돈') : ''}
+      ${row('차량·기타', 'etc')}
+      ${row('총자산', 'assets', 'sum')}
+      ${row('대출·카드 등 금융부채', 'loans', '', `월 이자 약 ${man(mi)}원 (전체 대출 기준)`)}
+      ${F.leaseLoans ? row('전세대출', 'leaseLoans', '', '거주 전세보증금과 한 묶음') : ''}
+      ${row('받은 보증금', 'deposits', '', '세입자에게 돌려줄 돈 · 보유 부동산과 한 묶음')}
+      ${row('총부채', 'debt', 'sum neg')}
+      ${row('순자산', 'net', 'sum total')}
     </tbody></table></div>
     <p class="muted small pad">순자산 = 총자산 − 총부채. 총부채는 자산 대비 ${pct(debtRatio)}. 보유 부동산은 공동명의라도 <b>집 전체(100%)</b>로 넣고 받은 보증금도 전액을 부채로 봅니다(둘이 각자 본 숫자를 나중에 합칠 때 집이 반으로 쪼개지지 않게). <b>보유 부동산</b> 스위치는 집 시세와 받은 보증금을, <b>거주 부동산</b> 스위치는 내가 낸 전세보증금과 전세대출을 함께 넣고 뺍니다.</p>
   </section>`;

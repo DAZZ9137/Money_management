@@ -973,3 +973,10 @@ html.nav-b .topbar .tabs .ni { display: none; }
 label.check.inline.wrap-ok { white-space: normal; align-items: flex-start; }
 label.check.inline.wrap-ok input { margin-top: 2px; flex: none; }
 html, body { overflow-x: clip; }
+/* 자산·부채 계산 4칸: 좁은 화면에서 첫 열 고정 */
+.calc-tbl th, .calc-tbl td { min-width: 0; }
+.calc-tbl th .muted { font-weight: 600; color: var(--brand); }
+@media (max-width: 700px) {
+  .calc-tbl td:first-child, .calc-tbl th:first-child { position: sticky; left: 0; z-index: 1; background: var(--panel); min-width: 112px; max-width: 132px; box-shadow: 4px 0 6px -4px rgba(0,0,0,.15); }
+  .calc-tbl th, .calc-tbl td { font-size: 12.5px; }
+}
