@@ -16,8 +16,13 @@ const html = tpl.replace('/*CSS*/', () => css).replace('/*JS*/', () => `${core}\
 const OUT = process.argv[2] || '.';
 await mkdir(OUT, { recursive: true });
 await writeFile(`${OUT}/index.html`, html);
-for (const f of ['manifest.webmanifest', 'sw.js', 'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png']) await copyFile(`src/${f}`, `${OUT}/${f}`);
+const VER = (await readFile('src/app.js', 'utf8')).match(/APP_VERSION = '([^']+)'/)[1];
+await writeFile(`${OUT}/version.json`, JSON.stringify({ version: VER }) + '\n');
+for (const f of ['manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png']) await copyFile(`src/${f}`, `${OUT}/${f}`);
 // PDF 읽기(pdf.js, Apache-2.0): 증권사 PDF를 가져올 때만 불러온다
 await mkdir(`${OUT}/vendor`, { recursive: true });
 for (const f of ['pdf.min.mjs', 'pdf.worker.min.mjs', 'pdfjs-LICENSE.txt']) await copyFile(`src/vendor/${f}`, `${OUT}/vendor/${f}`);
 console.log(`${OUT}/index.html ${(html.length / 1024).toFixed(1)} KB`);
+
+// 서비스 워커 캐시 이름을 앱 버전에 맞춤(버전만 올리면 캐시도 새로 받음)
+await writeFile(`${OUT}/sw.js`, (await readFile('src/sw.js', 'utf8')).replace(/jasan-app-v[0-9.]+/, `jasan-app-v${VER}`));
