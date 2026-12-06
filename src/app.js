@@ -1,6 +1,6 @@
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '0.19.0';
+const APP_VERSION = '0.19.1';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><g transform="translate(256 256) scale(0.928) translate(-262.5 -296.5)"><rect x="104" y="250" width="80" height="96" rx="18" fill="#f6f5f2" opacity=".55"/><rect x="212" y="176" width="80" height="170" rx="18" fill="#f6f5f2" opacity=".8"/><rect x="320" y="96" width="80" height="250" rx="18" fill="#f6f5f2" opacity="1"/><g transform="rotate(-6 256 384)"><rect x="100.0" y="320.0" width="336" height="164" rx="21.3" fill="#c9962e"/><rect x="88.0" y="302.0" width="336" height="164" rx="21.3" fill="#f2c14e"/><rect x="101.0" y="315.0" width="310" height="138" rx="12.8" fill="none" stroke="#1f4d3a" stroke-opacity=".3" stroke-width="6"/><circle cx="256" cy="384" r="50.8" fill="#1f4d3a"/><g fill="none" stroke="#f2c14e" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="8.1" d="M234.2 364.7 L245.1 403.3 L256.0 372.8 L266.9 403.3 L277.8 364.7"/><path stroke-width="5.0" d="M227.3 379.0 H284.7 M227.3 389.0 H284.7"/></g><circle cx="135.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/><circle cx="377.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/></g></g></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -623,7 +623,7 @@ function renderApp() {
   <div class="shell">
     <header class="topbar">
       <div class="brand">${LOGO}<span class="brand-name">셀프자산관리</span></div>
-      <nav class="tabs"><button class="nav-pos" type="button" title="메뉴를 ${navBottom() ? '위' : '아래'}로 옮기기" aria-label="메뉴 위치 바꾸기"><svg viewBox="0 0 12 16" width="10" height="14" aria-hidden="true"><path d="M6 1 2 5h8zM6 15l4-4H2z" fill="currentColor"/></svg></button>${TABS.map((t) => `<button data-view="${t.k}" class="${S.view === t.k ? 'on' : ''}" style="--tc:${t.c}" title="${t.full}"><i class="dot"></i><span class="tl">${t.l}</span></button>`).join('')}</nav>
+      <nav class="tabs"><button class="nav-pos" type="button" title="메뉴를 ${navBottom() ? '위' : '아래'}로 옮기기" aria-label="메뉴 위치 바꾸기"><svg viewBox="0 0 12 16" width="10" height="14" aria-hidden="true"><path d="M6 1 2 5h8zM6 15l4-4H2z" fill="currentColor"/></svg></button>${TABS.map((t) => `<button data-view="${t.k}" class="${S.view === t.k ? 'on' : ''}" style="--tc:${t.c}" title="${t.full}"><i class="ni" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${TAB_ICON[t.k] || ''}</svg></i><span class="tl">${t.l}</span></button>`).join('')}</nav>
       <div class="top-right">
         ${syncLine()}
         ${Sync.viewOnly() ? '<span class="pill">조회 전용</span>' : ''}
@@ -1112,7 +1112,7 @@ function ingestCard() {
     </label>
     ${bsHtml}${txHtml}${brHtml}${etfPendingHtml()}
     <div class="row mt-s"><button id="src-check">드라이브 새 파일 확인·반영</button>
-      <label class="check inline"><input type="checkbox" id="auto-src" ${pr.autoSources !== false ? 'checked' : ''}> 드라이브와 맞출 때 드라이브에 올라온 새 편한가계부 백업·뱅샐·증권사 PDF를 자동 반영</label></div>
+      <label class="check inline wrap-ok"><input type="checkbox" id="auto-src" ${pr.autoSources !== false ? 'checked' : ''}> 드라이브와 맞출 때 드라이브에 올라온 새 편한가계부 백업·뱅샐·증권사 PDF를 자동 반영</label></div>
     ${st.settings.pdfPassword ? '<p class="muted small">증권사 PDF 비밀번호를 기억하고 있습니다(PIN으로 암호화 보관). <button class="link" id="pdf-forget">잊기</button></p>' : ''}
     ${st.settings.bsPassword ? '<p class="muted small">뱅크샐러드 비밀번호를 기억하고 있습니다(자동 반영에 사용). <button class="link" id="bs-forget">잊기</button></p>' : '<p class="muted small">자동 반영하려면 뱅샐 파일을 한 번 열 때 "비밀번호 기억"을 체크하세요.</p>'}
   </section>`;

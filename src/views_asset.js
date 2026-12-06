@@ -190,14 +190,14 @@ function calcCard(own, mi, debtRatio, estOn) {
       ${row('총부채', F.debt, M.debt, 'sum neg')}
       ${row('순자산', F.net, M.net, 'sum total')}
     </tbody></table></div>
-    <p class="muted small pad">순자산 = 총자산 − 총부채. 총부채는 자산 대비 ${pct(debtRatio)}. 보유 부동산은 공동명의라도 <b>집 전체(100%)</b>로 넣고 받은 보증금도 전액을 부채로 봅니다(둘이 각자 본 숫자를 나중에 합칠 때 집이 반으로 쪼개지지 않게). <b>보유 부동산</b> 스위치는 집 시세와 받은 보증금을, <b>거주 전세</b> 스위치는 내가 낸 전세보증금과 전세대출을 함께 넣고 뺍니다.</p>
+    <p class="muted small pad">순자산 = 총자산 − 총부채. 총부채는 자산 대비 ${pct(debtRatio)}. 보유 부동산은 공동명의라도 <b>집 전체(100%)</b>로 넣고 받은 보증금도 전액을 부채로 봅니다(둘이 각자 본 숫자를 나중에 합칠 때 집이 반으로 쪼개지지 않게). <b>보유 부동산</b> 스위치는 집 시세와 받은 보증금을, <b>거주 부동산</b> 스위치는 내가 낸 전세보증금과 전세대출을 함께 넣고 뺍니다.</p>
   </section>`;
 }
-/** 부동산 스위치 두 개(보유 부동산 · 거주 전세) — 기기에 저장되어 다시 열어도 유지, 기본은 모두 켜짐 */
+/** 부동산 스위치 두 개(보유 부동산 · 거주 부동산) — 기기에 저장되어 다시 열어도 유지, 기본은 모두 켜짐 */
 function estateOn() { return { own: S.profile?.estateOn !== false, lease: S.profile?.leaseOn !== false }; }
 function estateToggle(o) {
   const sw = (id, on, title, sub, tip) => `<label class="est-tg ${on ? 'on' : ''}" title="${tip}"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span class="tg"><i></i></span><span class="tx"><b>${title}</b><small>${sub}</small></span></label>`;
-  return `<div class="est-tgs">${sw('est-on', o.own, '보유 부동산', o.own ? '시세·받은 보증금 100%' : '빼고 보는 중', '집 시세와 세입자에게 받은 보증금을 함께 넣고 뺍니다. 선택은 이 기기에 저장됩니다.')}${sw('lease-on', o.lease, '거주 전세', o.lease ? '보증금·전세대출 포함' : '빼고 보는 중', '내가 낸 전세보증금과 전세대출을 함께 넣고 뺍니다. 선택은 이 기기에 저장됩니다.')}</div>`;
+  return `<div class="est-tgs">${sw('est-on', o.own, '보유 부동산', o.own ? '시세·받은 보증금 100%' : '빼고 보는 중', '집 시세와 세입자에게 받은 보증금을 함께 넣고 뺍니다. 선택은 이 기기에 저장됩니다.')}${sw('lease-on', o.lease, '거주 부동산', o.lease ? '보증금·전세대출 포함' : '빼고 보는 중', '내가 낸 전세보증금과 전세대출을 함께 넣고 뺍니다. 선택은 이 기기에 저장됩니다.')}</div>`;
 }
 function bindEstateToggle() {
   const save = async (k, v) => { S.profile[k] = v; await DB.set(kP(), S.profile); renderApp(); };
@@ -636,7 +636,7 @@ function scopeBar(estOn = { own: true, lease: true }) {
   const sc = assetScope();
   const gs = BS_GROUPS.filter((g) => estOn.own || estOn.lease || g !== '부동산');
   return `<div class="scope">
-    <div class="scope-h"><span class="scope-k">보기 범위</span><span class="muted small">아래 구성 그래프·추이·변화 분석에만 적용 · 위 숫자는 '보유 부동산·거주 전세' 스위치를 따름</span></div>
+    <div class="scope-h"><span class="scope-k">보기 범위</span><span class="muted small">아래 구성 그래프·추이·변화 분석에만 적용 · 위 숫자는 '보유 부동산·거주 부동산' 스위치를 따름</span></div>
     <div class="scope-row"><div class="seg">${SCOPE_PRESETS.map(([k, l]) => `<button data-sp="${k}" class="${sc.preset === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <details class="scope-more"><summary>직접 고르기</summary><div class="scope-box">
       ${gs.map((g) => `<label class="check inline"><input type="checkbox" data-sg="${g}" ${sc.groups.includes(g) ? 'checked' : ''}><i class="sw" style="background:${GROUP_COLOR[g]}"></i>${g}</label>`).join('')}

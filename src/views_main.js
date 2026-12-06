@@ -10,6 +10,17 @@ const TABS = [
   { k: 'check', l: '점검', full: '점검·전략', c: '#b7791f' },
   { k: 'data', l: '설정', full: '설정', c: '#6b6a65' },
 ];
+/** 메뉴 아이콘(넓은 화면 위 메뉴에서만 보임) */
+const TAB_ICON = {
+  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h5v-6h4v6h5V9.5"/>',
+  cash: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M16 12.5h2"/><path d="M3 10h18"/>',
+  invest: '<path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
+  estate: '<path d="M4 21V5l8-2v18"/><path d="M12 9l8 2.5V21"/><path d="M2 21h20"/><path d="M7 8h2M7 12h2M7 16h2M15 14h2M15 17.5h2"/>',
+  finance: '<path d="M3 9.5 12 4l9 5.5"/><path d="M5 10v8M9.5 10v8M14.5 10v8M19 10v8"/><path d="M3 20.5h18"/>',
+  etc: '<path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5z"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/>',
+  check: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1"/><path d="m9 13 2 2 4-4"/>',
+  data: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+};
 // 예전 화면 이름 → 새 메뉴·하위 탭
 const ALIAS = { asset: ['home'], spend: ['cash', 'spend'], tx: ['cash', 'tx'], review: ['check', 'review'], outlook: ['check', 'issues'] };
 function go(view, sub) {

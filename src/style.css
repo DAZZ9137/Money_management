@@ -949,3 +949,27 @@ html.nav-t main { padding-bottom: 24px; }
 .est-tgs { display: flex; gap: 8px; flex-wrap: wrap; }
 .est-tg { position: relative; }
 @media (max-width: 600px) { .est-tgs { flex-wrap: nowrap; } .est-tg { padding: 6px 10px 6px 8px; gap: 8px; } .est-tg .tx b { font-size: 13px; } .est-tg .tx small { font-size: 10.5px; } }
+
+/* ───────── 메뉴 아이콘(넓은 화면) · 버튼형 하단 메뉴(점 없음) ───────── */
+.tabs button .ni { display: inline-flex; flex: none; color: var(--tc); }
+.tabs button .ni svg { width: 17px; height: 17px; }
+.tabs button.on .ni { color: #fff; }
+@media (min-width: 861px) { .topbar .tabs button:not(.nav-pos) { gap: 9px; } }
+html.nav-t .topbar .tabs button:not(.nav-pos) { gap: 8px; }
+@media (max-width: 600px) { html.nav-t .topbar .tabs .ni { display: none; } }
+/* 하단 메뉴: 한 줄 이름만, 항목 색 테두리의 버튼 */
+@media (max-width: 860px) {
+  html:not(.nav-t) .topbar .tabs { gap: 3px; padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); align-items: center; }
+  html:not(.nav-t) .topbar .tabs button:not(.nav-pos) { flex: 1 1 0; min-width: 0; flex-direction: row; justify-content: center; height: 36px; padding: 0 1px; border: 1.5px solid color-mix(in srgb, var(--tc) 60%, var(--line)); border-radius: 9px; background: color-mix(in srgb, var(--tc) 6%, var(--panel)); color: var(--ink); font-size: 12px; font-weight: 700; letter-spacing: -.4px; white-space: nowrap; }
+  html:not(.nav-t) .topbar .tabs button.on { background: var(--tc); border-color: var(--tc); color: #fff; }
+  html:not(.nav-t) .topbar .tabs .ni { display: none; }
+}
+html.nav-b .topbar .tabs { gap: 4px; padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); align-items: center; }
+html.nav-b .topbar .tabs button:not(.nav-pos) { flex-direction: row; height: 38px; padding: 0 2px; border: 1.5px solid color-mix(in srgb, var(--tc) 60%, var(--line)); border-radius: 10px; background: color-mix(in srgb, var(--tc) 6%, var(--panel)); color: var(--ink); font-size: 13px; font-weight: 700; }
+html.nav-b .topbar .tabs button.on { background: var(--tc); border-color: var(--tc); color: #fff; }
+html.nav-b .topbar .tabs .ni { display: none; }
+@media (max-width: 360px) { html:not(.nav-t) .topbar .tabs button:not(.nav-pos) { font-size: 11px; } }
+/* 긴 체크 문구는 줄바꿈(좁은 화면에서 페이지 폭을 넓혀 화면 전체가 작아 보이던 문제) */
+label.check.inline.wrap-ok { white-space: normal; align-items: flex-start; }
+label.check.inline.wrap-ok input { margin-top: 2px; flex: none; }
+html, body { overflow-x: clip; }
