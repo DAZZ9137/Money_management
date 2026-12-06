@@ -1,7 +1,7 @@
 // 셀프자산관리 history — 과거 잔액 복원(뱅샐 가계부 내역 역산)과 원가 기준 추정 순자산. 브라우저와 Node(검증용) 공용, 외부 라이브러리 없음.
 // 원리: 뱅샐 내보내기의 잔액은 '내보낸 시각'의 값 하나뿐이다. 그 잔액에서 이후 입출금을 거꾸로 빼면 과거 월말 잔액이 나온다.
 //       분류(수입·지출·이체)는 쓰지 않고 날짜·금액 부호·결제수단(어느 계좌인지)만 쓴다.
-import { snapshotMonth, snapshotSummary, samePlace, estateFromEvents, BS_GROUPS } from './core.js';
+import { snapshotMonth, snapshotSummary, samePlace, estateFromEvents, BS_GROUPS, depositShare } from './core.js';
 
 const hxPad = (n) => String(n).padStart(2, '0');
 const hxAddM = (ym, n) => {
@@ -250,7 +250,8 @@ const hxDeposit = (h, m) => (hxActive(h, m) ? [...h.deposits].filter((d) => d.da
  *  - 부채: 대출 신규일 이전은 0, 받은 보증금·지난 대출은 이력대로, 마이너스통장은 복원한 잔액
  * 반환 { month, est, anchor, groups, assets, debt, net, liquid, detail[{side, group, name, value, how}] }
  */
-export function costBasisAt(anchor, month, { cfg = {}, bal = null, flowAfter = null, holdings = [], est = true } = {}) {
+export function costBasisAt(anchor, month, { cfg = {}, bal = null, flowAfter = null, holdings = [], est = true, props = [] } = {}) {
+  const estateProps = props, cfgDep = cfg.depShare;
   const base = snapshotSummary({ ...anchor, month }, cfg);
   const detail = [];
   const add = (side, group, name, value, how) => { if (Math.round(value) !== 0) detail.push({ side, group, name, value, how }); };
@@ -278,7 +279,7 @@ export function costBasisAt(anchor, month, { cfg = {}, bal = null, flowAfter = n
     else if (it.group === '부동산') {
       const h = matchH(it.name);
       if (!h) { add('asset', '부동산', it.name, it.value, '현재 값 그대로(이력 없음)'); continue; }
-      usedH.add(h);
+      usedH.add(h); h.sh = sh;
       if (!hxActive(h, month)) continue;
       add('asset', '부동산', it.name, (h.cost ?? it.amount) * sh, h.cost == null ? '현재 시세(매입가 미입력)' : h.kind === 'lease' ? '낸 보증금(이력)' : '매입가(이력)');
     } else add('asset', it.group, it.name, it.value, '현재 값 그대로');
@@ -307,7 +308,8 @@ export function costBasisAt(anchor, month, { cfg = {}, bal = null, flowAfter = n
     // 스냅샷 항목과 이름이 맞지 않는 보유 부동산은 자산을 현재 값 그대로 두므로 보증금도 최근 값 그대로 둔다
     const tied = usedH.has(h) || !!h.to;
     const dep = h.kind !== 'own' ? 0 : tied ? hxDeposit(h, month) : [...h.deposits].sort((a, b) => a.date.localeCompare(b.date)).at(-1)?.amount || 0;
-    if (dep) add('debt', '부채', `${h.name} 받은 보증금`, dep, tied ? '거래 이력' : '현재 값 그대로(이력과 이름이 맞지 않음)');
+    const dsh = (() => { const p = (estateProps || []).find((x) => samePlace(x.name, h.name) || (x.bsName && x.bsName === h.bsName)); const o = p ? cfgDep?.[p.name] : null; return o != null ? o / 100 : (h.sh ?? 1); })();
+    if (dep) add('debt', '부채', `${h.name} 받은 보증금`, dep * dsh, (tied ? '거래 이력' : '현재 값 그대로(이력과 이름이 맞지 않음)') + (dsh < 1 ? ` · 지분 ${Math.round(dsh * 100)}%` : ''));
     for (const l of h.loans) if (!covered.has(l) && l.to && hxActive(l, month)) add('debt', '부채', l.label, l.amount, `거래 이력(${l.src})`);   // 지금도 남은 대출은 스냅샷 부채가 기준
   }
   const groups = Object.fromEntries(BS_GROUPS.map((g) => [g, 0]));
@@ -330,7 +332,7 @@ export function buildHistory({ list = [], ledger = [], cfg = {}, estate = {}, in
   const holdings = estateHoldings(estate.props, estate.events);
   const loose = (estate.props || []).filter((p) => p.tenantDeposit && !['매도 완료', '임차 보증금', '거주 종료'].includes(p.role)
     && !holdings.some((h) => h.kind === 'own' && h.deposits.length && (samePlace(h.name, p.name) || (p.bsName && h.bsName === p.bsName))))
-    .map((p) => ({ side: 'debt', name: `${p.name} 받은 보증금`, amount: p.tenantDeposit, share: 100 }));
+    .map((p) => ({ side: 'debt', name: `${p.name} 받은 보증금`, amount: p.tenantDeposit, share: depositShare(p, snaps.at(-1)?.accounts || [], cfg) }));
   cfg = { ...cfg, manual: [...(cfg.manual || []), ...loose] };
   const bySnap = new Map(snaps.map((s) => [s.month, s]));
   const points = [];
@@ -343,10 +345,10 @@ export function buildHistory({ list = [], ledger = [], cfg = {}, estate = {}, in
   };
   for (const m of restore.months) {
     const a = bySnap.get(m.anchor);
-    const cost = costBasisAt(a, m.month, { cfg, bal: m.bal, flowAfter: { ...m.flowAfter, 투자: investAfter(m) }, holdings });
+    const cost = costBasisAt(a, m.month, { cfg, bal: m.bal, flowAfter: { ...m.flowAfter, 투자: investAfter(m) }, holdings, props: estate.props || [] });
     points.push({ month: m.month, est: true, sum: cost, cost, anchor: m.anchor });
   }
-  for (const x of list) points.push({ month: x.sum.month, est: false, sum: x.sum, cost: costBasisAt(x.snap, x.sum.month, { cfg, holdings, est: false }), snap: x.snap });
+  for (const x of list) points.push({ month: x.sum.month, est: false, sum: x.sum, cost: costBasisAt(x.snap, x.sum.month, { cfg, holdings, est: false, props: estate.props || [] }), snap: x.snap });
   points.sort((a, b) => a.month.localeCompare(b.month));
   return { points, restore, holdings };
 }

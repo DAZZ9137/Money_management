@@ -58,10 +58,11 @@ function stackBars(labels, rows, groups) {
 // ───────── 공통 계산 ─────────
 function snapSummaries() {
   const st = S.store;
-  // 부동산 탭에서 입력한 '받은 보증금'(세입자에게 돌려줄 돈)은 뱅샐에 없으므로 부채로 더한다
+  // 부동산 탭에서 입력한 '받은 보증금'(세입자에게 돌려줄 돈)은 뱅샐에 없으므로 부채로 더한다. 반영 비율은 그 집 시세의 지분을 따른다(설정에서 직접 바꿀 수 있음)
+  const accts = st.snapshots.at(-1)?.accounts || [];
   const deposits = (st.estate?.props || []).filter((p) => p.tenantDeposit && p.role !== '매도 완료' && p.role !== '임차 보증금')
     .filter((p) => !['거주 종료'].includes(p.role))
-    .map((p) => ({ side: 'debt', name: `${p.name} 받은 보증금`, amount: p.tenantDeposit, share: 100, from: null, estate: true, propName: p.name }));
+    .map((p) => ({ side: 'debt', name: `${p.name} 받은 보증금`, amount: p.tenantDeposit, share: depositShare(p, accts, st.bsConfig), shareOwn: st.bsConfig.depShare?.[p.name] != null, from: null, estate: true, propName: p.name }));
   const cfg = { ...st.bsConfig, manual: [...(st.bsConfig.manual || []), ...deposits] };
   // 뱅샐 잔액은 내보낸 날의 값이므로, 기준월이 내보낸 달과 어긋난 스냅샷은 내보낸 달로 바로잡아 쓴다(같은 달은 가장 늦게 내보낸 것)
   return effectiveSnapshots(st.snapshots).list.map((s) => ({ snap: s, sum: snapshotSummary(s, cfg) }));
@@ -103,9 +104,10 @@ function bindModeTabs() {
 function viewAsset(main, months, opts = {}) {
   const home = !!opts.home;
   if (!home && S.ui.assetMode === 'sheet' && S.store.valuations.length) { viewAssetSheet(main, months); $('#main .page-head').insertAdjacentHTML('beforeend', modeTabs()); bindModeTabs(); return; }
-  const list = snapSummaries().map((x) => ({ ...x, sum: applyScope(x.sum) }));
+  const estOn = estateOn();
+  const list = snapSummaries().map((x) => ({ ...x, sum: applyScope(lensSum(x.sum, estOn)) }));
   if (!list.length) return home ? viewHomeNoSnap(main, months) : noSnapshot(main, '자산');
-  const shownGroups = BS_GROUPS.filter((g) => assetScope().groups.includes(g));
+  const shownGroups = BS_GROUPS.filter((g) => assetScope().groups.includes(g) && (estOn.own || estOn.lease || g !== '부동산'));
   const { r, w, H } = netWorthPeriod(list, 'home');
   const hist = hasEstimate(H);
   const cur = w.end || list.at(-1);
@@ -116,8 +118,10 @@ function viewAsset(main, months, opts = {}) {
   const hDelta = hp.length > 1 ? { from: hp[0].month, d: applyScope(hp.at(-1).cost).net - applyScope(hp[0].cost).net } : null;
   const fs = flowStats();
   // 큰 숫자 카드는 보기 범위와 상관없이 '전체' 기준으로 항상 같은 값을 보여 준다(범위는 아래 구성·추이 그래프에만 적용)
-  const raw = (snapSummaries().find((x) => x.sum.month === sum.month) || { sum }).sum;
-  const own = ownershipView(raw, S.store.estate?.props || []);
+  const base = (snapSummaries().find((x) => x.sum.month === sum.month) || { sum }).sum;
+  const raw = lensSum(base, estOn);
+  const lensOn = estateLens(base, {}), lensCur = raw.lens, allOn = estOn.own && estOn.lease, lensOff = estateLens(base, { own: false });
+  const own = { full: lensOn, mine: allOn ? lensOff : lensCur, cmpLabel: allOn ? '보유 부동산 제외' : '지금 보기', allOn, shares: lensOn.shares, props: S.store.estate?.props || [] };
   const cover = fs.expense ? raw.liquid / fs.expense : null;
   const debtRatio = raw.assets ? (raw.debt / raw.assets) * 100 : 0;
   const finGroups = shownGroups.filter((g) => !['부동산', '차량·동산'].includes(g));
@@ -132,19 +136,19 @@ function viewAsset(main, months, opts = {}) {
   }).join('');
 
   main.innerHTML = `
-  <header class="page-head"><h1>${home ? '우리 자산 현황' : '자산'}</h1><div class="row">${home ? '' : modeTabs()}</div></header>
-  ${scopeBar()}
+  <header class="page-head"><h1>${home ? '우리 자산 현황' : '자산'}</h1><div class="row">${estateToggle(estOn)}${home ? '' : modeTabs()}</div></header>
   ${periodBar(r, { what: '자산 추이·변화 분석' })}
   ${historyNoteHtml(H)}
   <p class="muted small basis">요약 숫자는 <b>${monthLabel(sum.month)}</b> 실제 잔액 기준(지분·제외 보정 반영)${!w.end ? ' · <span class="warn">선택 기간 안에 실제값이 없어 가장 최근 값을 보여 줍니다</span>' : ''} ${whyBtn('basis', '숫자 기준 설명')}</p>
   <section class="kpis">
-    <div class="kpi hero"><div class="k-label">순자산 <span class="muted">총자산 − 총부채</span></div><div class="k-val">${man(raw.net)}원</div>${prev ? `<span class="delta ${raw.net >= prev.net ? 'good' : 'bad'}">${ym(prev.month)} 대비 ${sMan(raw.net - prev.net)} (${sPct(prev.net ? ((raw.net - prev.net) / Math.abs(prev.net)) * 100 : null)})</span>` : hDelta ? `<span class="delta ${hDelta.d >= 0 ? 'good' : 'bad'}">${ym(hDelta.from)} 대비 ${sMan(hDelta.d)} · 원가 기준(추정 포함)</span>` : '<span class="delta">기간 안 비교 시점 없음</span>'}${own.hasJoint ? `<span class="delta">내 지분 기준 ${man(own.mine.net)}원</span>` : ''}</div>
-    <div class="kpi"><div class="k-label">총자산</div><div class="k-val">${man(raw.assets)}원</div><span class="delta">금융 ${man(own.full.fin)} · 부동산 ${man(own.full.estate)}${own.full.etc ? ` · 기타 ${man(own.full.etc)}` : ''}</span></div>
-    <div class="kpi"><div class="k-label">총부채</div><div class="k-val neg">${man(raw.debt)}원</div><span class="delta">대출 등 ${man(own.full.loans)}${own.full.deposits ? ` · 받은 보증금 ${man(own.full.deposits)}` : ''}</span></div>
+    <div class="kpi hero"><div class="k-label">순자산 <span class="muted">총자산 − 총부채</span></div><div class="k-val">${man(raw.net)}원</div>${prev ? `<span class="delta ${raw.net >= prev.net ? 'good' : 'bad'}">${ym(prev.month)} 대비 ${sMan(raw.net - prev.net)} (${sPct(prev.net ? ((raw.net - prev.net) / Math.abs(prev.net)) * 100 : null)})</span>` : hDelta && allOn ? `<span class="delta ${hDelta.d >= 0 ? 'good' : 'bad'}">${ym(hDelta.from)} 대비 ${sMan(hDelta.d)} · 원가 기준(추정 포함)</span>` : '<span class="delta">기간 안 비교 시점 없음</span>'}<span class="delta">${allOn ? `보유 부동산 제외 시 ${man(lensOff.net)}원` : `모두 포함 시 ${man(lensOn.net)}원`}</span></div>
+    <div class="kpi"><div class="k-label">총자산</div><div class="k-val">${man(raw.assets)}원</div><span class="delta">금융 ${man(raw.lens.fin)}${raw.lens.estate ? ` · 부동산 ${man(raw.lens.estate)}` : ''}${raw.lens.lease ? ` · 전세보증금 ${man(raw.lens.lease)}` : ''}${raw.lens.etc ? ` · 기타 ${man(raw.lens.etc)}` : ''}</span></div>
+    <div class="kpi"><div class="k-label">총부채</div><div class="k-val neg">${man(raw.debt)}원</div><span class="delta">대출 등 ${man(raw.lens.loans + raw.lens.leaseLoans)}${raw.lens.deposits ? ` · 받은 보증금 ${man(raw.lens.deposits)}` : ''}</span></div>
     <div class="kpi"><div class="k-label">유동자산 (현금성+저축)</div><div class="k-val ${cover != null && cover < 3 ? 'warn' : ''}">${man(raw.liquid)}원</div><span class="delta">${cover != null ? `월평균 지출의 ${cover.toFixed(1)}개월분` : '가계부를 넣으면 비상금 개월 수 계산'}</span></div>
   </section>
-  ${calcCard(own, mi, debtRatio)}
+  ${calcCard(own, mi, debtRatio, estOn)}
   ${home ? homeCards(snap, sum) : ''}
+  ${scopeBar(estOn)}
   <div class="grid2">
     <section class="card"><h2>자산 구성 <span class="muted small">${esc(scopeLabel())} · 항목을 누르면 계좌 목록</span></h2>${donut(shownGroups.map((g) => ({ name: g, value: sum.groups[g], color: GROUP_COLOR[g] })), { center: man(sum.assets), sub: sum.scoped ? '범위 자산' : '총자산', detail: 'grp' })}</section>
     <section class="card"><h2>금융자산 구성 <span class="muted small">부동산·차량 제외</span></h2>${donut(finGroups.map((g) => ({ name: g === '투자' ? '투자(주식·예수금)' : g, key: g, value: sum.groups[g], color: GROUP_COLOR[g] })), { center: man(finTotal), sub: '금융자산', detail: 'grp' })}</section>
@@ -161,27 +165,45 @@ function viewAsset(main, months, opts = {}) {
   bindNwMode();
   bindHistory();
   bindScopeBar();
+  bindEstateToggle();
   bindAccountsCard();
   if (home) bindHome();
 }
-/** 총자산·총부채·순자산을 전체 금액 기준과 내 지분 기준으로 나란히 보여 주는 표 */
-function calcCard(own, mi, debtRatio) {
-  const { full: F, mine: M, hasJoint } = own;
-  const row = (label, f, m, cls = '', sub = '') => `<tr class="${cls}"><td>${label}${sub ? `<div class="muted small">${sub}</div>` : ''}</td><td class="r nowrap">${man(f)}</td>${hasJoint ? `<td class="r nowrap">${man(m)}${Math.abs(m - f) >= 1 ? ` <span class="muted small">${sMan(m - f)}</span>` : ''}</td>` : ''}</tr>`;
+/** 자산·부채 계산: '모두 포함(100%)'과 '보유 부동산 제외'(또는 지금 보기)를 나란히 — 지분은 참고로만 표시 */
+function calcCard(own, mi, debtRatio, estOn) {
+  const { full: F, mine: M, allOn } = own;
+  const c1 = allOn ? ' cur' : '', c2 = allOn ? '' : ' cur';
+  const row = (label, f, m, cls = '', sub = '') => `<tr class="${cls}"><td>${label}${sub ? `<div class="muted small">${sub}</div>` : ''}</td><td class="r nowrap${c1}">${man(f)}</td><td class="r nowrap${c2}">${m ? man(m) : '<span class="muted">-</span>'}</td></tr>`;
+  const joint = own.shares.length ? own.shares.map((x) => `${esc(x.name)} ${x.share}%`) : own.props.filter((p) => p.myShare > 0 && p.myShare < 100).map((p) => `${esc(p.name)} ${p.myShare}%`);
+  const jointTxt = joint.length ? `공동명의 지분 ${[...new Set(joint)].join(', ')} · 참고용(계산은 100%)` : '';
   return `<section class="card flush calc">
-    <div class="pad"><h2>자산·부채 계산 <span class="muted small">단위: 원 · 뱅샐 ${hasJoint ? '시세·잔액(전체 금액)과 공동명의 지분 환산' : '시세·잔액'}</span> ${whyBtn('calc', '계산 방법')}</h2></div>
-    <div class="scroll"><table class="tbl num calc-tbl"><thead><tr><th></th><th class="r">${hasJoint ? '전체 금액 기준' : '금액'}</th>${hasJoint ? '<th class="r">내 지분 기준</th>' : ''}</tr></thead><tbody>
+    <div class="pad"><h2>자산·부채 계산 <span class="muted small">단위: 원 · 지금 보는 기준은 진하게 표시</span> ${whyBtn('calc', '계산 방법')}</h2></div>
+    <div class="scroll"><table class="tbl num calc-tbl"><thead><tr><th></th><th class="r${c1}">모두 포함 <span class="muted small">100%</span></th><th class="r${c2}">${own.cmpLabel}</th></tr></thead><tbody>
       ${row('금융자산', F.fin, M.fin, '', '현금·저축·투자·연금·보험')}
-      ${row('부동산', F.estate, M.estate, '', hasJoint ? `공동명의 ${own.joint.filter((j) => j.kind === '시세').map((j) => `${esc(j.name)} ${j.share}%`).join(', ') || '없음'}` : '')}
+      ${row('보유 부동산', F.estate, M.estate, '', jointTxt)}
+      ${F.lease ? row('거주 전세보증금', F.lease, M.lease, '', '내가 낸 보증금 · 돌려받을 돈') : ''}
       ${row('차량·기타', F.etc, M.etc)}
       ${row('총자산', F.assets, M.assets, 'sum')}
-      ${row('대출·카드 등 금융부채', F.loans, M.loans, '', `월 이자 약 ${man(mi)}원`)}
-      ${row('받은 보증금', F.deposits, M.deposits, '', '세입자에게 돌려줄 돈')}
+      ${row('대출·카드 등 금융부채', F.loans, M.loans, '', `월 이자 약 ${man(mi)}원 (전체 대출 기준)`)}
+      ${F.leaseLoans ? row('전세대출', F.leaseLoans, M.leaseLoans, '', '거주 전세보증금과 한 묶음') : ''}
+      ${row('받은 보증금', F.deposits, M.deposits, '', '세입자에게 돌려줄 돈 · 보유 부동산과 한 묶음')}
       ${row('총부채', F.debt, M.debt, 'sum neg')}
       ${row('순자산', F.net, M.net, 'sum total')}
     </tbody></table></div>
-    <p class="muted small pad">순자산 = 총자산 − 총부채. 총부채는 자산 대비 ${pct(debtRatio)}.${hasJoint ? ' <b>전체 금액 기준</b>이 이 앱의 기본 숫자이고, <b>내 지분 기준</b>은 공동명의 부동산과 그 집의 받은 보증금을 내 지분만큼으로 줄인 값입니다.' : ''}</p>
+    <p class="muted small pad">순자산 = 총자산 − 총부채. 총부채는 자산 대비 ${pct(debtRatio)}. 보유 부동산은 공동명의라도 <b>집 전체(100%)</b>로 넣고 받은 보증금도 전액을 부채로 봅니다(둘이 각자 본 숫자를 나중에 합칠 때 집이 반으로 쪼개지지 않게). <b>보유 부동산</b> 스위치는 집 시세와 받은 보증금을, <b>거주 전세</b> 스위치는 내가 낸 전세보증금과 전세대출을 함께 넣고 뺍니다.</p>
   </section>`;
+}
+/** 부동산 스위치 두 개(보유 부동산 · 거주 전세) — 기기에 저장되어 다시 열어도 유지, 기본은 모두 켜짐 */
+function estateOn() { return { own: S.profile?.estateOn !== false, lease: S.profile?.leaseOn !== false }; }
+function estateToggle(o) {
+  const sw = (id, on, title, sub, tip) => `<label class="est-tg ${on ? 'on' : ''}" title="${tip}"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span class="tg"><i></i></span><span class="tx"><b>${title}</b><small>${sub}</small></span></label>`;
+  return `<div class="est-tgs">${sw('est-on', o.own, '보유 부동산', o.own ? '시세·받은 보증금 100%' : '빼고 보는 중', '집 시세와 세입자에게 받은 보증금을 함께 넣고 뺍니다. 선택은 이 기기에 저장됩니다.')}${sw('lease-on', o.lease, '거주 전세', o.lease ? '보증금·전세대출 포함' : '빼고 보는 중', '내가 낸 전세보증금과 전세대출을 함께 넣고 뺍니다. 선택은 이 기기에 저장됩니다.')}</div>`;
+}
+function bindEstateToggle() {
+  const save = async (k, v) => { S.profile[k] = v; await DB.set(kP(), S.profile); renderApp(); };
+  const a = $('#est-on'), b = $('#lease-on');
+  if (a) a.onchange = () => save('estateOn', a.checked);
+  if (b) b.onchange = () => save('leaseOn', b.checked);
 }
 const fmtDateTime = (iso) => (iso ? iso.slice(0, 16).replace('T', ' ') : '-');
 
@@ -200,15 +222,15 @@ function accountsCard(sum) {
     const stockRow = stocks.length ? `<tr><td>보유 종목 ${stocks.length}개 <button class="link" data-goinv="1">투자 화면에서 보기 →</button></td><td class="r nowrap">${won(stocks.reduce((s, i) => s + i.amount, 0))}</td><td class="r">-</td><td class="r nowrap">${won(stocks.reduce((s, i) => s + i.value, 0))}</td><td></td></tr>` : '';
     const hidden = rest.length - hideZero.length;
     return `<tr class="grp"><td colspan="5"><b>${esc(g)}</b> <span class="muted">${its.length}개 · ${won(tot)}${hidden ? ` · 0원 ${hidden}개 숨김` : ''}</span></td></tr>` + stockRow + hideZero.map((i) => `
-      <tr class="${i.excluded ? 'off' : ''}"><td>${esc(i.name)}${i.kind === '예수금' ? ' <span class="pill">예수금</span>' : ''}${i.manual ? ' <span class="pill on">직접 입력</span>' : ''}${i.excluded ? `<div class="small warn">${esc(i.excluded)}</div>` : ''}</td>
+      <tr class="${i.excluded ? 'off' : ''}"><td>${esc(i.name)}${i.kind === '예수금' ? ' <span class="pill">예수금</span>' : ''}${i.estate ? ' <span class="pill">부동산 탭 입력</span>' : i.manual ? ' <span class="pill on">직접 입력</span>' : ''}${i.excluded ? `<div class="small warn">${esc(i.excluded)}</div>` : ''}</td>
       <td class="r nowrap">${won(i.amount)}</td>
-      <td class="r">${i.manual || ro || i.dup ? `${i.share}%` : `<input class="share" type="number" min="0" max="100" step="1" value="${i.share}" data-key="${esc(accountKey(i))}">%`}</td>
+      <td class="r">${i.estate && !ro ? `<input class="dshare" type="number" min="0" max="100" step="1" value="${i.share}" data-prop="${esc(i.propName)}">%<div class="small muted">${i.shareOwn ? `직접 지정 · <button class="link" data-dreset="${esc(i.propName)}">시세 지분 따르기</button>` : '시세 지분 따름'}</div>` : i.manual || ro || i.dup ? `${i.share}%` : `<input class="share" type="number" min="0" max="100" step="1" value="${i.share}" data-key="${esc(accountKey(i))}">%`}</td>
       <td class="r nowrap">${won(i.value)}</td>
-      <td class="c">${i.manual ? (ro ? '' : `<button class="link danger" data-del="${esc(i.name)}">삭제</button>`) : i.dup || ro ? '' : `<label class="check inline"><input type="checkbox" class="excl" data-key="${esc(accountKey(i))}" ${st.bsConfig.accounts[accountKey(i)]?.exclude ? 'checked' : ''}> 제외</label>`}</td></tr>`).join('');
+      <td class="c">${i.estate ? '<span class="small muted">부동산 탭에서 수정</span>' : i.manual ? (ro ? '' : `<button class="link danger" data-del="${esc(i.name)}">삭제</button>`) : i.dup || ro ? '' : `<label class="check inline"><input type="checkbox" class="excl" data-key="${esc(accountKey(i))}" ${st.bsConfig.accounts[accountKey(i)]?.exclude ? 'checked' : ''}> 제외</label>`}</td></tr>`).join('');
   }).join('');
   return `<section class="card flush" id="acc-card">
     <div class="pad row between"><h2>계좌별 상세 · 지분·제외 보정</h2><label class="check inline"><input type="checkbox" id="show-zero" ${S.ui.showZero ? 'checked' : ''}> 잔액 0원 항목도 보기</label></div>
-    <p class="muted small pad0">공동명의 부동산은 지분(%)을, 내 자산이 아닌 항목(아이 계좌 등)은 제외를 지정하세요. 모든 달에 같은 기준이 적용됩니다. 뱅샐에 없는 자산·부채(세입자 전세보증금 등)는 아래에서 직접 추가합니다.</p>
+    <p class="muted small pad0">공동명의 부동산은 지분(%)을 지정하면 그 집의 받은 보증금도 같은 비율로 부채에 반영됩니다(보증금 행에서 따로 바꿀 수도 있음). 내 자산이 아닌 항목(아이 계좌 등)은 제외를 지정하세요. 모든 달에 같은 기준이 적용됩니다. 뱅샐에 없는 자산·부채(세입자 전세보증금 등)는 아래에서 직접 추가합니다.</p>
     <div class="scroll"><table class="tbl acc"><thead><tr><th>항목</th><th class="r">뱅샐 금액</th><th class="r">지분</th><th class="r">반영 금액</th><th class="c">제외</th></tr></thead><tbody>${body}</tbody></table></div>
     ${ro ? '' : `<form id="manual-form" class="inline-form pad2">
       <label>구분<select name="side"><option value="debt">부채</option><option value="asset">자산</option></select></label>
@@ -227,6 +249,10 @@ function bindAccountsCard() {
   const st = S.store;
   $('#show-zero').onchange = (e) => { S.ui.showZero = e.target.checked; renderApp(); };
   card.onchange = async (e) => {
+    if (e.target.classList.contains('dshare')) {
+      (st.bsConfig.depShare ||= {})[e.target.dataset.prop] = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+      await persist(); renderApp(); return;
+    }
     const k = e.target.dataset.key;
     if (!k) return;
     const c = (st.bsConfig.accounts[k] ||= {});
@@ -237,6 +263,7 @@ function bindAccountsCard() {
   };
   card.onclick = async (e) => {
     if (e.target.dataset?.goinv) { S.view = 'invest'; renderApp(); window.scrollTo(0, 0); return; }
+    if (e.target.dataset?.dreset != null) { delete st.bsConfig.depShare?.[e.target.dataset.dreset]; await persist(); renderApp(); return; }
     const n = e.target.dataset?.del;
     if (n == null) return;
     st.bsConfig.manual = st.bsConfig.manual.filter((m) => m.name !== n);
@@ -583,7 +610,6 @@ function spendGuideNote(cat) {
 // ───────── 자산 보기 범위 (엑셀 필터처럼 자산군을 골라서 보기) ─────────
 const SCOPE_PRESETS = [
   ['all', '전체', BS_GROUPS],
-  ['noRE', '부동산 제외', BS_GROUPS.filter((g) => g !== '부동산')],
   ['fin', '금융자산만', BS_GROUPS.filter((g) => !['부동산', '차량·동산'].includes(g))],
   ['inv', '투자·연금만', ['투자', '연금']],
   ['cash', '현금성·저축만', ['현금성', '저축']],
@@ -606,14 +632,15 @@ function applyScope(sum) {
   const debt = sc.debt ? sum.debt : 0;
   return { ...sum, groups, assets, debt, net: assets - debt, fullNet: sum.net, scoped: sc.preset !== 'all' || !sc.debt };
 }
-function scopeBar() {
+function scopeBar(estOn = { own: true, lease: true }) {
   const sc = assetScope();
+  const gs = BS_GROUPS.filter((g) => estOn.own || estOn.lease || g !== '부동산');
   return `<div class="scope">
-    <span class="scope-k">보기 범위</span>
-    <div class="seg">${SCOPE_PRESETS.map(([k, l]) => `<button data-sp="${k}" class="${sc.preset === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div class="scope-h"><span class="scope-k">보기 범위</span><span class="muted small">아래 구성 그래프·추이·변화 분석에만 적용 · 위 숫자는 '보유 부동산·거주 전세' 스위치를 따름</span></div>
+    <div class="scope-row"><div class="seg">${SCOPE_PRESETS.map(([k, l]) => `<button data-sp="${k}" class="${sc.preset === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <details class="scope-more"><summary>직접 고르기</summary><div class="scope-box">
-      ${BS_GROUPS.map((g) => `<label class="check inline"><input type="checkbox" data-sg="${g}" ${sc.groups.includes(g) ? 'checked' : ''}><i class="sw" style="background:${GROUP_COLOR[g]}"></i>${g}</label>`).join('')}
-    </div></details>
+      ${gs.map((g) => `<label class="check inline"><input type="checkbox" data-sg="${g}" ${sc.groups.includes(g) ? 'checked' : ''}><i class="sw" style="background:${GROUP_COLOR[g]}"></i>${g}</label>`).join('')}
+    </div></details></div>
   </div>`;
 }
 function bindScopeBar() {

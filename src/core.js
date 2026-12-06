@@ -601,7 +601,7 @@ export function snapshotSummary(snap, cfg = {}) {
     if (m.from && snap.month < m.from) continue;
     if (m.to && snap.month > m.to) continue;
     const share = m.share ?? 100;
-    items.push({ side: m.side, group: m.side === 'debt' ? '부채' : m.group || '기타', name: m.name, amount: m.amount, share, excluded: '', value: (m.amount * share) / 100, manual: true, estate: !!m.estate, propName: m.propName });
+    items.push({ side: m.side, group: m.side === 'debt' ? '부채' : m.group || '기타', name: m.name, amount: m.amount, share, excluded: '', value: (m.amount * share) / 100, manual: true, estate: !!m.estate, propName: m.propName, shareOwn: !!m.shareOwn });
   }
   const groups = Object.fromEntries(BS_GROUPS.map((g) => [g, 0]));
   let debt = 0;
@@ -616,11 +616,52 @@ export function snapshotSummary(snap, cfg = {}) {
 }
 
 /**
+ * 받은 보증금(세입자에게 돌려줄 돈)의 반영 비율(%).
+ * 사용자가 설정에서 직접 정한 값이 있으면 그 값, 없으면 같은 집의 시세 항목(뱅샐 부동산)에 준 지분을 따른다.
+ * 시세를 지분 50%로 줄였으면 보증금도 50%만 내 부채로 본다(한쪽만 줄이면 순자산이 틀어짐).
+ */
+export function depositShare(p, accounts = [], cfg = {}) {
+  const o = cfg.depShare?.[p.name];
+  if (o != null) return o;
+  const a = accounts.find((x) => x.side !== 'debt' && x.group === '부동산' && ((p.bsName && x.name === p.bsName) || samePlace(p.name, x.name)));
+  return a ? (cfg.accounts?.[accountKey(a)]?.share ?? 100) : 100;
+}
+
+/**
  * 전체 금액 기준 / 내 지분 기준 두 가지로 총자산·총부채·순자산을 나란히 계산한다.
  * - 전체 금액: 뱅샐 시세·잔액 그대로(공동명의 부동산도 100%) — 앱의 기본 기준
  * - 내 지분: 공동명의 부동산과 그 집의 받은 보증금만 내 지분(%)으로 환산. 계좌 보정으로 이미 지분을 준 항목은 다시 줄이지 않는다.
  * 부채는 금융부채(대출·카드 등)와 받은 보증금(세입자에게 돌려줄 돈)으로 나눈다.
  */
+/** 거주 전세 묶음 판별: 내가 낸 전세보증금(자산)과 전세대출(부채) */
+const LEASE_RE = /보증금|전세|임차/;
+export const isLeaseAsset = (it) => it.side === 'asset' && it.group === '부동산' && !it.estate && LEASE_RE.test(`${it.name} ${it.bsGroup || ''}`) && !/^부동산$/.test(it.name || '');
+export const isLeaseLoan = (it) => it.side === 'debt' && !it.estate && /전세/.test(`${it.name} ${it.kind || ''} ${it.lender || ''}`);
+/** 부동산 보기 — 공동명의 지분과 상관없이 100%로 넣고(지분은 참고), 두 묶음을 따로 켜고 끈다
+ *  own: 보유 부동산 시세 + 받은 보증금 · lease: 거주 전세보증금 + 전세대출 */
+export function estateLens(sum, opt = {}) {
+  const own = opt.own !== false, lease = opt.lease !== false;
+  const o = { fin: 0, estate: 0, lease: 0, etc: 0, loans: 0, leaseLoans: 0, deposits: 0 }, shares = [];
+  for (const it of sum.items || []) {
+    if (it.excluded || !it.amount) continue;
+    if (isLeaseAsset(it)) { if (lease) o.lease += it.amount; continue; }
+    if (isLeaseLoan(it)) { if (lease) o.leaseLoans += it.value; continue; }
+    const isOwn = (it.side === 'asset' && it.group === '부동산') || it.estate;
+    if (isOwn && it.share < 100 && it.side === 'asset') shares.push({ name: it.name, share: it.share });
+    if (isOwn && !own) continue;
+    const key = it.side === 'debt' ? (it.estate ? 'deposits' : 'loans') : it.group === '부동산' ? 'estate' : ['차량·동산', '기타'].includes(it.group) ? 'etc' : 'fin';
+    o[key] += isOwn ? it.amount : it.value;
+  }
+  const assets = o.fin + o.estate + o.lease + o.etc, debt = o.loans + o.leaseLoans + o.deposits;
+  return { ...o, assets, debt, net: assets - debt, opt: { own, lease }, shares };
+}
+/** 요약(sum)의 큰 숫자를 부동산 보기 기준으로 바꾼 사본 */
+export function lensSum(sum, opt = {}) {
+  if (!sum?.items) return sum;
+  const L = estateLens(sum, opt);
+  return { ...sum, groups: { ...sum.groups, 부동산: L.estate + L.lease }, assets: L.assets, debt: L.debt, net: L.net, lens: L };
+}
+
 export function ownershipView(sum, props = []) {
   const findProp = (it) => (it.estate ? props.find((p) => p.name === it.propName) : props.find((p) => p.bsName && p.bsName === it.name) || props.find((p) => samePlace(p.name, it.name)));
   const blank = () => ({ fin: 0, estate: 0, etc: 0, loans: 0, deposits: 0 });

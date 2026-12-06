@@ -1,7 +1,7 @@
 // 과거 잔액 복원·원가 기준 추정 순자산 점검 (가짜 데이터, 개인 데이터 없음). 사용: node test/history.mjs
 // 가짜 가계를 2023-01~2026-11 동안 하루 단위로 굴려 '정답'을 만든 뒤, 스냅샷 2개와 내역만으로 복원한 값이 정답과 같은지 본다.
 import { effectiveSnapshots, restoreBalances, estateHoldings, buildHistory, snapMisdated } from '../src/history.js';
-import { snapshotSummary } from '../src/core.js';
+import { snapshotSummary, depositShare } from '../src/core.js';
 import { ledger, at, endOf, truthNW, S1, S2, estate } from './history_fixture.mjs';
 
 let fail = 0;
@@ -104,6 +104,19 @@ eq(B2.points.find((p) => p.month === '2026-09').cost.groups.투자, P('2026-09')
 // 이력이 없으면 부동산·대출은 현재 값 그대로(원가 기준이 아님을 표시)
 const B0 = buildHistory({ list, ledger, cfg: { ...cfg, manual: deposits }, estate: {} });
 ok(B0.points[0].cost.detail.some((x) => x.name === '푸른채' && /이력 없음/.test(x.how)) && Math.round(B0.points.at(-1).cost.groups.부동산) === 2_050_000_000, '거래 이력이 없으면 부동산은 현재 값 그대로');
+
+// ── 받은 보증금은 그 집 시세의 지분을 따른다 ──
+console.log('\n[지분] 공동명의 집의 받은 보증금');
+const cfg50 = { accounts: { '부동산|푸른채': { share: 50 } }, manual: [] };
+const prop = { name: '한빛 푸른채 84㎡', bsName: '푸른채', tenantDeposit: 750_000_000 };
+ok(depositShare(prop, S2.accounts, cfg50) === 50, '시세 지분 50% → 보증금도 50%');
+ok(depositShare(prop, S2.accounts, { ...cfg50, depShare: { '한빛 푸른채 84㎡': 30 } }) === 30, '설정에서 직접 정하면 그 값(30%)');
+ok(depositShare(prop, S2.accounts, cfg) === 100, '지분 보정이 없으면 100%');
+const H50 = buildHistory({ list: [S1, S2].map((s) => ({ snap: s, sum: snapshotSummary(s, cfg50) })), ledger, cfg: cfg50, estate: { ...estate, props: [prop] } });
+const d50 = H50.points.find((p) => p.month === '2025-06').cost.detail.find((x) => /받은 보증금/.test(x.name));
+eq(d50.value, 350_000_000, '추정 달(2025-06) 받은 보증금 7억 × 지분 50%');
+const r50 = H50.points.find((p) => p.month === '2025-06').cost.detail.find((x) => x.group === '부동산' && /푸른채/.test(x.name));
+eq(r50.value, 600_000_000, '같은 달 부동산(매입가 12억) × 지분 50%');
 
 console.log(fail ? `\n실패 ${fail}건` : '\n모두 통과');
 process.exit(fail ? 1 : 0);

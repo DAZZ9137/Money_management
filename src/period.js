@@ -215,7 +215,8 @@ function paneCard(k, v, sub = '', cls = '') { return `<div class="pn ${cls}"><sp
 function paneRows(title, rows, cls = '') { return `<div class="pn pn-list ${cls}"><span class="pn-k">${title}</span>${rows.map(([a, b, c = '']) => `<span class="pn-row"><span>${a}</span><b class="${c}">${b}</b></span>`).join('')}</div>`; }
 function summaryPane() {
   const st = S.store, v = S.view;
-  const list = st.snapshots.length ? snapSummaries() : [];
+  const eOn = estateOn();
+  const list = st.snapshots.length ? snapSummaries().map((x) => ({ ...x, sum: lensSum(x.sum, eOn) })) : [];
   const last = list.at(-1), sum = last?.sum, snap = last?.snap;
   const asOf = sum ? `${ymFull(sum.month)} 스냅샷 기준` : '';
   const months = [...new Set(st.transactions.map((t) => t.month))].sort();
@@ -225,8 +226,7 @@ function summaryPane() {
     head(`현재 상태 · ${asOf || '자산 데이터 없음'}`);
     if (sum) {
       const prev = list.at(-2)?.sum;
-      const ow = ownershipView(sum, st.estate?.props || []);
-      out.push(paneCard('순자산 (전체 금액)', `${man(sum.net)}원`, [prev ? `직전 스냅샷 대비 ${sMan(sum.net - prev.net)}` : '', ow.hasJoint ? `내 지분 기준 ${man(ow.mine.net)}` : ''].filter(Boolean).join(' · '), 'pn-hero'));
+      out.push(paneCard(`순자산 (${eOn.own && eOn.lease ? '모두 포함' : [eOn.own ? '' : '보유 부동산 제외', eOn.lease ? '' : '거주 전세 제외'].filter(Boolean).join(' · ')})`, `${man(sum.net)}원`, [prev ? `직전 스냅샷 대비 ${sMan(sum.net - prev.net)}` : ''].filter(Boolean).join(' · '), 'pn-hero'));
       out.push(paneRows('자산·부채', [['총자산', man(sum.assets)], ['총부채', man(sum.debt), 'neg'], ['유동자산', man(sum.liquid)]]));
       out.push(paneRows('자산군', BS_GROUPS.filter((g) => sum.groups[g]).map((g) => [`<i class="sw" style="background:${GROUP_COLOR[g]}"></i>${g}`, `${man(sum.groups[g])} <span class="muted">${pct((sum.groups[g] / (sum.assets || 1)) * 100)}</span>`])));
     } else out.push(paneCard('자산', '뱅샐 파일을 넣으면 표시'));

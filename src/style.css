@@ -890,3 +890,62 @@ h3.mini { margin: 10px 0 6px; font-size: 13px; color: var(--ink2); font-weight: 
 #ivr .g4{grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr))}
 #ivr .grid>*,#ivr .cw,#ivr .cs{min-width:0;max-width:100%}
 #ivr .gc,#ivr .gc .m{white-space:normal;overflow-wrap:anywhere}
+
+/* 상단 메뉴: 로고 줄 아래 한 줄 · 넘치면 좌우로 밀기 · 버튼형 (태블릿·PC) */
+@media (min-width: 861px) {
+  .topbar { flex-wrap: wrap; row-gap: 10px; padding-bottom: 12px; }
+  .topbar .top-right { margin-left: auto; }
+  .topbar .tabs { order: 3; flex: 1 0 100%; display: flex; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; padding: 2px 2px 4px; scrollbar-width: none; }
+  .topbar .tabs button { flex: 1 0 auto; min-width: 92px; justify-content: center; scroll-snap-align: start;
+    height: 42px; padding: 0 16px; border-radius: 12px; font-size: 14.5px; font-weight: 700; letter-spacing: -.2px;
+    border: 1px solid color-mix(in srgb, var(--tc) 35%, var(--line));
+    background: linear-gradient(180deg, var(--panel) 0%, color-mix(in srgb, var(--tc) 7%, var(--panel)) 100%);
+    box-shadow: 0 1px 0 color-mix(in srgb, var(--tc) 25%, transparent), 0 2px 6px rgba(0,0,0,.06);
+    transition: transform .08s, box-shadow .12s, background .12s; }
+  .topbar .tabs button .dot { width: 10px; height: 10px; box-shadow: 0 0 0 3px color-mix(in srgb, var(--tc) 18%, transparent); }
+  .topbar .tabs button:hover { transform: translateY(-1px); box-shadow: 0 2px 0 color-mix(in srgb, var(--tc) 35%, transparent), 0 6px 14px rgba(0,0,0,.10); background: color-mix(in srgb, var(--tc) 12%, var(--panel)); }
+  .topbar .tabs button:active { transform: translateY(1px); box-shadow: inset 0 2px 4px rgba(0,0,0,.12); }
+  .topbar .tabs button.on { color: #fff; border-color: var(--tc); background: linear-gradient(180deg, color-mix(in srgb, var(--tc) 88%, #fff) 0%, var(--tc) 100%);
+    box-shadow: inset 0 -2px 0 rgba(0,0,0,.18), 0 4px 12px color-mix(in srgb, var(--tc) 40%, transparent); }
+  .topbar .tabs button.on .dot { background: #fff; box-shadow: 0 0 0 3px rgba(255,255,255,.35); }
+}
+
+/* ───────── 부동산 포함 스위치 · 보기 범위 위치 ───────── */
+.est-tg { display: inline-flex; align-items: center; gap: 10px; padding: 7px 14px 7px 10px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); cursor: pointer; user-select: none; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+.est-tg input { position: absolute; opacity: 0; pointer-events: none; }
+.est-tg .tg { width: 40px; height: 22px; border-radius: 11px; background: color-mix(in srgb, var(--ink2) 35%, transparent); position: relative; transition: background .15s; flex: none; }
+.est-tg .tg i { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: left .15s; }
+.est-tg.on { border-color: color-mix(in srgb, #b7791f 50%, var(--line)); background: color-mix(in srgb, #b7791f 8%, var(--panel)); }
+.est-tg.on .tg { background: #b7791f; }
+.est-tg.on .tg i { left: 21px; }
+.est-tg .tx { display: flex; flex-direction: column; line-height: 1.2; }
+.est-tg .tx b { font-size: 14px; }
+.est-tg .tx small { font-size: 11.5px; color: var(--ink2); }
+.scope { flex-direction: column; align-items: stretch; gap: 8px; padding: 12px 14px; margin: 18px 0 14px; border: 1px dashed var(--line); border-radius: 12px; background: color-mix(in srgb, var(--brand) 4%, transparent); }
+.scope-h { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.scope-k { font-size: 14px; color: var(--ink); font-weight: 700; }
+.scope-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.calc-tbl th.cur, .calc-tbl td.cur { background: color-mix(in srgb, var(--brand) 9%, transparent); font-weight: 700; }
+
+/* ───────── 메뉴 위치 버튼(⇅) · 위/아래 고정 ───────── */
+.tabs .nav-pos { flex: none !important; min-width: 0 !important; width: 24px; height: 24px; padding: 0 !important; align-self: center; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line) !important; border-radius: 7px !important; background: var(--panel) !important; color: var(--ink2) !important; box-shadow: none !important; transform: none !important; }
+.tabs .nav-pos:hover { color: var(--ink) !important; border-color: var(--ink2) !important; }
+/* 아래로 고정 (넓은 화면에서도) */
+html.nav-b .topbar .tabs { position: fixed; left: 0; right: 0; bottom: 0; order: 0; flex: none; z-index: 30; display: flex; gap: 0; overflow-x: auto; background: var(--panel); border-top: 1px solid var(--line); padding: 4px 6px calc(4px + env(safe-area-inset-bottom)); box-shadow: 0 -2px 10px rgba(0,0,0,.06); }
+html.nav-b .topbar .tabs button:not(.nav-pos) { flex: 1 1 0; min-width: 0; height: auto; flex-direction: column; gap: 3px; border: 0; border-radius: 10px; background: none; box-shadow: none; padding: 6px 0; font-size: 11.5px; font-weight: 600; color: var(--ink2); transform: none; }
+html.nav-b .topbar .tabs button:not(.nav-pos) .dot { width: 6px; height: 6px; box-shadow: none; background: var(--tc); }
+html.nav-b .topbar .tabs button.on { background: color-mix(in srgb, var(--tc) 14%, var(--panel)); color: var(--tc); }
+html.nav-b .topbar .tabs .nav-pos { margin: 0 4px; }
+html.nav-b .topbar { padding-bottom: 10px; }
+html.nav-b main { padding-bottom: 90px; }
+/* 위로 고정 (좁은 화면에서도: 두 줄째에 버튼 메뉴, 넘치면 좌우로 밀기) */
+html.nav-t .topbar { flex-wrap: wrap; row-gap: 8px; }
+html.nav-t .topbar .tabs { position: static; order: 3; flex: 1 0 100%; display: flex; gap: 6px; overflow-x: auto; overscroll-behavior-x: contain; border-top: 0; box-shadow: none; background: none; padding: 2px 2px 4px; }
+html.nav-t .topbar .tabs button:not(.nav-pos) { flex: 1 0 auto; min-width: 64px; flex-direction: row; justify-content: center; gap: 6px; height: 38px; padding: 0 12px; border-radius: 11px; font-size: 13.5px; font-weight: 700; color: var(--ink); border: 1px solid color-mix(in srgb, var(--tc) 35%, var(--line)); background: linear-gradient(180deg, var(--panel) 0%, color-mix(in srgb, var(--tc) 7%, var(--panel)) 100%); box-shadow: 0 1px 0 color-mix(in srgb, var(--tc) 25%, transparent), 0 2px 6px rgba(0,0,0,.06); }
+html.nav-t .topbar .tabs button.on { color: #fff; border-color: var(--tc); background: linear-gradient(180deg, color-mix(in srgb, var(--tc) 88%, #fff) 0%, var(--tc) 100%); }
+html.nav-t .topbar .tabs button.on .dot { background: #fff; }
+html.nav-t main { padding-bottom: 24px; }
+.topbar .tabs .nav-pos { position: sticky; left: 0; z-index: 2; box-shadow: 6px 0 8px -4px var(--bg) !important; }
+.est-tgs { display: flex; gap: 8px; flex-wrap: wrap; }
+.est-tg { position: relative; }
+@media (max-width: 600px) { .est-tgs { flex-wrap: nowrap; } .est-tg { padding: 6px 10px 6px 8px; gap: 8px; } .est-tg .tx b { font-size: 13px; } .est-tg .tx small { font-size: 10.5px; } }
