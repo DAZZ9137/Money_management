@@ -1063,3 +1063,7 @@ html:not(.nav-t) .topbar .tabs button:not(.nav-pos), html.nav-b .topbar .tabs bu
   .pane.open .pn-groups .pn-row:nth-child(odd) { padding: 3.5px 0 3.5px 12px; border-left: 1px solid color-mix(in srgb, var(--ink2) 18%, transparent); }
 }
 @media (min-width: 860px) and (max-width: 999px) { .pane.open .pn-groups .pn-row { grid-template-columns: 5.6em 1fr; } }
+
+/* 홈 위쪽 안내: 한 상자 */
+.hist-note > div + div { margin-top: 5px; }
+.hist-note .why { margin-left: 2px; }

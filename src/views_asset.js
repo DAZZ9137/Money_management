@@ -139,7 +139,7 @@ function viewAsset(main, months, opts = {}) {
   <header class="page-head"><h1>${home ? '우리 자산 현황' : '자산'}</h1><div class="row">${estateToggle(estOn)}${home ? '' : modeTabs()}</div></header>
   ${periodBar(r, { what: '자산 추이·변화 분석' })}
   ${historyNoteHtml(H)}
-  <p class="muted small basis">요약 숫자는 <b>${monthLabel(sum.month)}</b> 실제 잔액 기준(지분·제외 보정 반영)${!w.end ? ' · <span class="warn">선택 기간 안에 실제값이 없어 가장 최근 값을 보여 줍니다</span>' : ''} ${whyBtn('basis', '숫자 기준 설명')}</p>
+  <p class="muted small basis">요약 숫자는 <b>${monthLabel(sum.month)}</b> 실제 잔액 기준입니다. 부동산은 지분과 관계없이 100%로 넣고, 위 스위치 선택을 반영했습니다.${!w.end ? ' · <span class="warn">선택 기간 안에 실제값이 없어 가장 최근 값을 보여 줍니다</span>' : ''} ${whyBtn('basis', '숫자 기준 설명')}</p>
   <section class="kpis">
     <div class="kpi hero"><div class="k-label">순자산 <span class="muted">총자산 − 총부채</span></div><div class="k-val">${man(raw.net)}원</div>${prev ? `<span class="delta ${raw.net >= prev.net ? 'good' : 'bad'}">${ym(prev.month)} 대비 ${sMan(raw.net - prev.net)} (${sPct(prev.net ? ((raw.net - prev.net) / Math.abs(prev.net)) * 100 : null)})</span>` : hDelta && allOn ? `<span class="delta ${hDelta.d >= 0 ? 'good' : 'bad'}">${ym(hDelta.from)} 대비 ${sMan(hDelta.d)} · 원가 기준(추정 포함)</span>` : '<span class="delta">기간 안 비교 시점 없음</span>'}<span class="delta">${allOn ? `보유 부동산 제외 시 ${man(lensOff.net)}원` : `모두 포함 시 ${man(lensOn.net)}원`}</span></div>
     <div class="kpi"><div class="k-label">총자산</div><div class="k-val">${man(raw.assets)}원</div><span class="delta">금융 ${man(raw.lens.fin)}${raw.lens.estate ? ` · 부동산 ${man(raw.lens.estate)}` : ''}${raw.lens.lease ? ` · 전세보증금 ${man(raw.lens.lease)}` : ''}${raw.lens.etc ? ` · 기타 ${man(raw.lens.etc)}` : ''}</span></div>

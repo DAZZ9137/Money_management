@@ -109,7 +109,7 @@ with sync_playwright() as pw:
     p.wait_for_selector('#bs-month'); p.fill('#bs-month', '2025-12'); p.dispatch_event('#bs-month', 'change'); p.wait_for_selector('#bs-ok')
     check('내보낸 달(2026년 11월)과 다릅니다' in p.inner_text('#ingest .plan'), '1) 기준월을 과거로 바꾸면 미리보기에서 경고')
     p.click('#bs-ok'); p.wait_for_selector('#nw-mode')
-    check('내보낸 달로 바로잡아' in p.inner_text('#main'), '   저장 후 홈: 어긋난 스냅샷을 내보낸 달로 바로잡았다는 안내')
+    check('내보낸 달로 옮겨 넣었습니다' in p.inner_text('#main'), '   저장 후 홈: 어긋난 스냅샷을 내보낸 달로 바로잡았다는 안내')
     check('2026.11 내역이 없습니다' in p.inner_text('#main'), '   2025년 내역만으로는 복원 불가 사유 표시(잔액 시점과 내역이 이어지지 않음)')
     # 2) 드라이브의 편한가계부 백업 + 2023~2026년 ZIP 4개 자동 반영
     p.click('nav button[data-view=data]'); p.wait_for_selector('#src-check'); p.click('#src-check')

@@ -30,12 +30,14 @@ function historyPoints(r, H) {
 /** 자산 화면 맨 위 안내: 스냅샷 기준월 바로잡음, 복원 범위, 복원하지 못한 이유 */
 function historyNoteHtml(H) {
   const st = S.store, R = H.restore, out = [];
-  if (H.fixed.length) out.push(`<p class="note warn small">기준월이 다른 실제 잔액 ${H.fixed.length}개를 <b>내보낸 달</b>로 바로잡아 표시합니다. ${whyBtn('snapshot', '왜 바로잡나요?')}</p>`);
+  const neg = R.ok ? R.negatives.length : 0;
+  const fixed = H.fixed.length ? `<div class="muted small">자동 정리: 기준월이 어긋난 실제 잔액 ${H.fixed.length}개는 내보낸 달로 옮겨 넣었습니다. ${whyBtn('snapshot', '왜 옮기나요?')}</div>` : '';
   if (R.ok) {
-    out.push(`<p class="note small"><b>${ymFull(R.from)} ~ ${ymFull(R.to)}</b>은 가계부로 거꾸로 계산한 <b>추정값</b>이고, 실제 잔액은 ${H.snaps.map((s) => ymFull(s.month)).join('·')}입니다. ${whyBtn('estimate', '추정값이란?')}${R.negatives.length ? ` <span class="warn">잔액이 음수가 되는 계좌 ${R.negatives.length}개 → 내역이 일부 빠졌을 수 있습니다.</span>` : ''}</p>`);
+    const real = H.snaps.map((s) => ymFull(s.month)).join('·');
+    out.push(`<div class="note small hist-note"><div><b>실제 잔액은 ${real}</b>뿐입니다. <b>${ymFull(R.from)} ~ ${ymFull(R.to)}</b>은 가계부 입출금을 거꾸로 계산한 <b>추정값</b>입니다. ${whyBtn('estimate', '추정값이란?')}</div>${neg ? `<div class="warn">계산상 잔액이 마이너스가 되는 계좌 ${neg}개 — 가계부에 빠진 입금이 있다는 신호입니다. ${whyBtn('negs', '계좌 목록 보기')}</div>` : ''}${fixed}</div>`);
   } else if (st.snapshots.length) {
     const why = !st.bsLedger.length ? '가계부 내역이 있는 뱅샐 ZIP(연도별 파일)을 넣으면 과거 달도 계산합니다.' : R.stop;
-    out.push(`<p class="note small">지금은 실제 잔액이 있는 달(${H.snaps.map((s) => ymFull(s.month)).join('·')})만 표시합니다. <span class="warn">${esc(why)}</span> ${whyBtn('estimate', '추정값이란?')}</p>`);
+    out.push(`<div class="note small hist-note"><div>지금은 실제 잔액이 있는 달(${H.snaps.map((s) => ymFull(s.month)).join('·')})만 표시합니다. <span class="warn">${esc(why)}</span> ${whyBtn('estimate', '추정값이란?')}</div>${fixed}</div>`);
   }
   return out.join('');
 }

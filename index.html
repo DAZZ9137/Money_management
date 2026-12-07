@@ -1079,6 +1079,10 @@ html:not(.nav-t) .topbar .tabs button:not(.nav-pos), html.nav-b .topbar .tabs bu
 }
 @media (min-width: 860px) and (max-width: 999px) { .pane.open .pn-groups .pn-row { grid-template-columns: 5.6em 1fr; } }
 
+/* 홈 위쪽 안내: 한 상자 */
+.hist-note > div + div { margin-top: 5px; }
+.hist-note .why { margin-left: 2px; }
+
 </style>
 </head>
 <body class="locked">
@@ -2884,7 +2888,7 @@ function hxAccounts(snap, groups) {
  *   ok, stop·notes(복원하지 못한 이유), gap(내역이 끊긴 달), from, to(복원한 달 범위), ledgerFrom, ledgerTo,
  *   months[{ month, anchor(기준 스냅샷 월), at, bal{내역이 있는 계좌키: 월말 잔액}, flowAfter{투자, 연금} }] (오름차순, 실제 스냅샷이 없는 달만),
  *   accounts[{ k, name, group, method('ledger'|'static'), rows, amount, dup }],
- *   flowByMonth{투자{월: 순이체}, 연금{…}}, unmatched[{ name, kind, rows, in, out }], checks[{ from, to, rows[], abs, base }], negatives[{ name, min, month }](복원 잔액이 음수가 되는 계좌)
+ *   flowByMonth{투자{월: 순이체}, 연금{…}}, unmatched[{ name, kind, rows, in, out }], checks[{ from, to, rows[], abs, base }], negatives[{ name, min, month, now }](복원 잔액이 음수가 되는 계좌)
  * }
  */
 function restoreBalances(snaps, ledger, { groups = ['현금성', '저축'] } = {}) {
@@ -2976,7 +2980,7 @@ function restoreBalances(snaps, ledger, { groups = ['현금성', '저축'] } = {
     a.min = min; a.minMonth = minMonth;
     a.negative = !a.dup && a.amount >= 0 && min < -Math.max(100000, peak * 0.01);
   }
-  res.negatives = [...info.values()].filter((a) => a.negative).sort((a, b) => a.min - b.min).map((a) => ({ name: a.name, min: a.min, month: a.minMonth }));
+  res.negatives = [...info.values()].filter((a) => a.negative).sort((a, b) => a.min - b.min).map((a) => ({ name: a.name, min: a.min, month: a.minMonth, now: a.amount }));
   res.accounts = [...info.values()].sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
   // 복원에 쓰지 못한 결제수단: 카드·간편결제, 지금 뱅샐 자산 목록에 없는 계좌(해지 등), 다른 자산군 계좌
   const last = obs.at(-1).snap;
@@ -3540,16 +3544,30 @@ const WHY = {
   calc: () => ({
     title: '총자산·총부채·순자산은 어떻게 계산하나요?',
     html: `<div class="why-body">
-      <h3>한 줄 요약</h3><p><b>순자산 = 총자산 − 총부채</b>. 같은 계산을 <b>전체 금액 기준</b>과 <b>내 지분 기준</b> 두 가지로 보여 줍니다.</p>
+      <h3>한 줄 요약</h3><p><b>순자산 = 총자산 − 총부채</b>. 부동산은 공동명의여도 지분과 관계없이 <b>100%</b>로 넣고, 지분은 참고로만 표시합니다. 표의 네 칸은 부동산을 넣고 빼는 경우의 결과입니다.</p>
       <dl>
         <dt>총자산</dt><dd>뱅크샐러드 자산(현금·저축·투자·연금·보험·부동산·차량 등)을 모두 더한 값입니다. 부동산은 뱅샐에 적은 시세입니다.</dd>
         <dt>총부채</dt><dd><b>대출·카드 등 금융부채</b> + <b>받은 보증금</b>(부동산 탭에 입력한, 세입자에게 돌려줄 돈)입니다. 받은 보증금은 뱅샐에 없지만 갚아야 할 돈이라 부채로 더합니다.</dd>
-        <dt>전체 금액 기준</dt><dd>공동명의 집도 시세 <b>100%</b>, 받은 보증금도 <b>100%</b>로 계산합니다. 우리 집안 전체 재산 규모를 보는 기본 숫자입니다.</dd>
-        <dt>내 지분 기준</dt><dd>공동명의 부동산의 시세와 그 집의 받은 보증금을 <b>내 지분(%)</b>만큼만 반영합니다. 계좌 보정에서 이미 지분을 준 항목은 다시 줄이지 않습니다. 지분은 부동산 탭의 '내 지분 %'에서 바꿉니다.</dd>
-        <dt>보기 범위</dt><dd>홈의 '보기 범위'는 아래 <b>구성 그래프·추이</b>에만 적용됩니다. 위쪽 큰 숫자와 이 표는 범위와 상관없이 항상 전체를 보여 줍니다.</dd>
+        <dt>보유 부동산 제외</dt><dd>보유한 집의 시세와 그 집에서 받은 보증금을 함께 뺍니다.</dd>
+        <dt>거주 부동산 제외</dt><dd>우리가 사는 집에 낸 전세보증금과 전세대출을 함께 뺍니다.</dd>
+        <dt>보기 범위</dt><dd>홈의 '보기 범위'는 아래 <b>구성 그래프·추이</b>에만 적용됩니다.</dd>
       </dl>
       <p class="muted small">숫자가 이상하면 뱅샐 자산 목록과 '데이터 점검'에서 빠지거나 겹친 항목이 없는지 확인하세요.</p></div>`,
   }),
+  negs: () => {
+    let R; try { R = assetHistory().restore; } catch { R = null; }
+    const L = (R && R.negatives) || [];
+    if (!L.length) return { title: '계산상 잔액이 마이너스인 계좌', html: '<div class="why-body"><p>해당하는 계좌가 없습니다.</p></div>' };
+    const rows = L.map((n) => `<tr><td>${esc(n.name)}</td><td class="r nowrap">${won(n.now)}</td><td class="r nowrap neg">${won(n.min)}</td><td class="nowrap">${n.month ? ymFull(n.month) : '-'}</td></tr>`).join('');
+    return {
+      title: `계산상 잔액이 마이너스인 계좌 ${L.length}개`,
+      html: `<div class="why-body"><p>가계부로 과거를 거꾸로 계산하다 잔액이 <b>마이너스</b>가 된 계좌입니다. 실제 통장은 마이너스가 될 수 없으니, 이런 계좌에는 <b>가계부에 빠진 입금</b>이 있습니다. 이 계좌의 과거 잔액과 이 계좌가 들어간 과거 합계는 실제보다 낮게 나옵니다.</p>
+      <div class="scroll"><table class="tbl num"><thead><tr><th>계좌</th><th class="r">현재(실제)</th><th class="r">가장 낮은 계산값</th><th>그 달</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <h3>빠진 입금의 흔한 원인</h3>
+      <ul><li>가계부를 쓰기 전부터 있던 돈(2023년 시작 때 잔액)</li><li>내 계좌끼리 옮긴 돈이 출금 쪽에만 적힌 경우</li><li>이자·환급·페이 충전처럼 가계부에 안 적힌 입금</li></ul>
+      <p class="muted small">해당 달의 가계부 입금 내역을 확인하고 빠진 것을 넣으면 계산값이 맞아집니다. 매달 뱅샐 파일을 넣으면 실제 잔액이 쌓여 이런 계산 구간이 줄어듭니다.</p></div>`,
+    };
+  },
   invperiod: () => ({
     title: '기간 투자손익은 어떻게 계산하나요?',
     html: '<div class="why-body"><p><b>기간 투자손익 = 기간 끝 투자자산 − 기간 시작 투자자산 − 그 사이 순입금</b></p><p>돈을 더 넣어서 늘어난 부분(순입금)을 빼고, <b>투자로 번 돈·잃은 돈만</b> 남깁니다. 증권사 거래내역 PDF가 있는 범위에서만 계산합니다. 자료가 없는 구간은 0이 아니라 <b>미확보</b>로 둡니다.</p><p><b>실현손익</b>은 실제로 팔아서 확정된 손익이고, 평가손익은 아직 갖고 있는 종목의 현재 손익입니다.</p></div>',
@@ -3562,7 +3580,7 @@ const basisNote = (text) => `<p class="muted small basis">${text} ${whyBtn('basi
 
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '1.0.2';
+const APP_VERSION = '1.0.3';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><g transform="translate(256 256) scale(0.928) translate(-262.5 -296.5)"><rect x="104" y="250" width="80" height="96" rx="18" fill="#f6f5f2" opacity=".55"/><rect x="212" y="176" width="80" height="170" rx="18" fill="#f6f5f2" opacity=".8"/><rect x="320" y="96" width="80" height="250" rx="18" fill="#f6f5f2" opacity="1"/><g transform="rotate(-6 256 384)"><rect x="100.0" y="320.0" width="336" height="164" rx="21.3" fill="#c9962e"/><rect x="88.0" y="302.0" width="336" height="164" rx="21.3" fill="#f2c14e"/><rect x="101.0" y="315.0" width="310" height="138" rx="12.8" fill="none" stroke="#1f4d3a" stroke-opacity=".3" stroke-width="6"/><circle cx="256" cy="384" r="50.8" fill="#1f4d3a"/><g fill="none" stroke="#f2c14e" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="8.1" d="M234.2 364.7 L245.1 403.3 L256.0 372.8 L266.9 403.3 L277.8 364.7"/><path stroke-width="5.0" d="M227.3 379.0 H284.7 M227.3 389.0 H284.7"/></g><circle cx="135.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/><circle cx="377.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/></g></g></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -5280,7 +5298,7 @@ function viewAsset(main, months, opts = {}) {
   <header class="page-head"><h1>${home ? '우리 자산 현황' : '자산'}</h1><div class="row">${estateToggle(estOn)}${home ? '' : modeTabs()}</div></header>
   ${periodBar(r, { what: '자산 추이·변화 분석' })}
   ${historyNoteHtml(H)}
-  <p class="muted small basis">요약 숫자는 <b>${monthLabel(sum.month)}</b> 실제 잔액 기준(지분·제외 보정 반영)${!w.end ? ' · <span class="warn">선택 기간 안에 실제값이 없어 가장 최근 값을 보여 줍니다</span>' : ''} ${whyBtn('basis', '숫자 기준 설명')}</p>
+  <p class="muted small basis">요약 숫자는 <b>${monthLabel(sum.month)}</b> 실제 잔액 기준입니다. 부동산은 지분과 관계없이 100%로 넣고, 위 스위치 선택을 반영했습니다.${!w.end ? ' · <span class="warn">선택 기간 안에 실제값이 없어 가장 최근 값을 보여 줍니다</span>' : ''} ${whyBtn('basis', '숫자 기준 설명')}</p>
   <section class="kpis">
     <div class="kpi hero"><div class="k-label">순자산 <span class="muted">총자산 − 총부채</span></div><div class="k-val">${man(raw.net)}원</div>${prev ? `<span class="delta ${raw.net >= prev.net ? 'good' : 'bad'}">${ym(prev.month)} 대비 ${sMan(raw.net - prev.net)} (${sPct(prev.net ? ((raw.net - prev.net) / Math.abs(prev.net)) * 100 : null)})</span>` : hDelta && allOn ? `<span class="delta ${hDelta.d >= 0 ? 'good' : 'bad'}">${ym(hDelta.from)} 대비 ${sMan(hDelta.d)} · 원가 기준(추정 포함)</span>` : '<span class="delta">기간 안 비교 시점 없음</span>'}<span class="delta">${allOn ? `보유 부동산 제외 시 ${man(lensOff.net)}원` : `모두 포함 시 ${man(lensOn.net)}원`}</span></div>
     <div class="kpi"><div class="k-label">총자산</div><div class="k-val">${man(raw.assets)}원</div><span class="delta">금융 ${man(raw.lens.fin)}${raw.lens.estate ? ` · 부동산 ${man(raw.lens.estate)}` : ''}${raw.lens.lease ? ` · 전세보증금 ${man(raw.lens.lease)}` : ''}${raw.lens.etc ? ` · 기타 ${man(raw.lens.etc)}` : ''}</span></div>
@@ -9157,12 +9175,14 @@ function historyPoints(r, H) {
 /** 자산 화면 맨 위 안내: 스냅샷 기준월 바로잡음, 복원 범위, 복원하지 못한 이유 */
 function historyNoteHtml(H) {
   const st = S.store, R = H.restore, out = [];
-  if (H.fixed.length) out.push(`<p class="note warn small">기준월이 다른 실제 잔액 ${H.fixed.length}개를 <b>내보낸 달</b>로 바로잡아 표시합니다. ${whyBtn('snapshot', '왜 바로잡나요?')}</p>`);
+  const neg = R.ok ? R.negatives.length : 0;
+  const fixed = H.fixed.length ? `<div class="muted small">자동 정리: 기준월이 어긋난 실제 잔액 ${H.fixed.length}개는 내보낸 달로 옮겨 넣었습니다. ${whyBtn('snapshot', '왜 옮기나요?')}</div>` : '';
   if (R.ok) {
-    out.push(`<p class="note small"><b>${ymFull(R.from)} ~ ${ymFull(R.to)}</b>은 가계부로 거꾸로 계산한 <b>추정값</b>이고, 실제 잔액은 ${H.snaps.map((s) => ymFull(s.month)).join('·')}입니다. ${whyBtn('estimate', '추정값이란?')}${R.negatives.length ? ` <span class="warn">잔액이 음수가 되는 계좌 ${R.negatives.length}개 → 내역이 일부 빠졌을 수 있습니다.</span>` : ''}</p>`);
+    const real = H.snaps.map((s) => ymFull(s.month)).join('·');
+    out.push(`<div class="note small hist-note"><div><b>실제 잔액은 ${real}</b>뿐입니다. <b>${ymFull(R.from)} ~ ${ymFull(R.to)}</b>은 가계부 입출금을 거꾸로 계산한 <b>추정값</b>입니다. ${whyBtn('estimate', '추정값이란?')}</div>${neg ? `<div class="warn">계산상 잔액이 마이너스가 되는 계좌 ${neg}개 — 가계부에 빠진 입금이 있다는 신호입니다. ${whyBtn('negs', '계좌 목록 보기')}</div>` : ''}${fixed}</div>`);
   } else if (st.snapshots.length) {
     const why = !st.bsLedger.length ? '가계부 내역이 있는 뱅샐 ZIP(연도별 파일)을 넣으면 과거 달도 계산합니다.' : R.stop;
-    out.push(`<p class="note small">지금은 실제 잔액이 있는 달(${H.snaps.map((s) => ymFull(s.month)).join('·')})만 표시합니다. <span class="warn">${esc(why)}</span> ${whyBtn('estimate', '추정값이란?')}</p>`);
+    out.push(`<div class="note small hist-note"><div>지금은 실제 잔액이 있는 달(${H.snaps.map((s) => ymFull(s.month)).join('·')})만 표시합니다. <span class="warn">${esc(why)}</span> ${whyBtn('estimate', '추정값이란?')}</div>${fixed}</div>`);
   }
   return out.join('');
 }

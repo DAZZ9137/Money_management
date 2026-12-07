@@ -81,7 +81,7 @@ function hxAccounts(snap, groups) {
  *   ok, stop·notes(복원하지 못한 이유), gap(내역이 끊긴 달), from, to(복원한 달 범위), ledgerFrom, ledgerTo,
  *   months[{ month, anchor(기준 스냅샷 월), at, bal{내역이 있는 계좌키: 월말 잔액}, flowAfter{투자, 연금} }] (오름차순, 실제 스냅샷이 없는 달만),
  *   accounts[{ k, name, group, method('ledger'|'static'), rows, amount, dup }],
- *   flowByMonth{투자{월: 순이체}, 연금{…}}, unmatched[{ name, kind, rows, in, out }], checks[{ from, to, rows[], abs, base }], negatives[{ name, min, month }](복원 잔액이 음수가 되는 계좌)
+ *   flowByMonth{투자{월: 순이체}, 연금{…}}, unmatched[{ name, kind, rows, in, out }], checks[{ from, to, rows[], abs, base }], negatives[{ name, min, month, now }](복원 잔액이 음수가 되는 계좌)
  * }
  */
 export function restoreBalances(snaps, ledger, { groups = ['현금성', '저축'] } = {}) {
@@ -173,7 +173,7 @@ export function restoreBalances(snaps, ledger, { groups = ['현금성', '저축'
     a.min = min; a.minMonth = minMonth;
     a.negative = !a.dup && a.amount >= 0 && min < -Math.max(100000, peak * 0.01);
   }
-  res.negatives = [...info.values()].filter((a) => a.negative).sort((a, b) => a.min - b.min).map((a) => ({ name: a.name, min: a.min, month: a.minMonth }));
+  res.negatives = [...info.values()].filter((a) => a.negative).sort((a, b) => a.min - b.min).map((a) => ({ name: a.name, min: a.min, month: a.minMonth, now: a.amount }));
   res.accounts = [...info.values()].sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
   // 복원에 쓰지 못한 결제수단: 카드·간편결제, 지금 뱅샐 자산 목록에 없는 계좌(해지 등), 다른 자산군 계좌
   const last = obs.at(-1).snap;
