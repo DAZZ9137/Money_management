@@ -1005,6 +1005,57 @@ html:not(.nav-t) .topbar .tabs button:not(.nav-pos), html.nav-b .topbar .tabs bu
 .app-upd:hover { text-decoration: underline; }
 :root[data-theme="dark"] .app-upd { color: #fb923c; }
 
+/* ───────── 태블릿·휴대폰 위쪽 요약 상자 다듬기 ───────── */
+@media (max-width: 1279px) {
+  .with-pane .pane { padding-top: 12px; }
+  .pane-toggle { padding: 10px 14px; border-radius: 12px; font-size: 13.5px; box-shadow: 0 1px 3px rgba(0,0,0,.05); }
+  .pane-toggle i { color: var(--ink2); font-size: 12px; }
+  .pane.open .pane-toggle { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom-color: transparent; }
+  .pane .pane-in { margin-top: 0; align-items: start; gap: 10px; }
+  .pane.open .pane-in { grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); padding: 4px 14px 14px; background: var(--panel); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 12px 12px; box-shadow: 0 1px 3px rgba(0,0,0,.05); }
+  .pane.open .pane-title { padding-top: 2px; }
+  .pane.open .pn { background: var(--bg); border-color: transparent; padding: 12px 14px; }
+  .pane.open .pn-hero { background: var(--brand); align-self: stretch; display: flex; flex-direction: column; justify-content: center; gap: 4px; }
+  .pane .pn-list { gap: 7px; }
+  /* 접힌 상태: 핵심 숫자 한 줄 */
+  .pane:not(.open) .pane-in { margin-top: 6px; }
+  .pane:not(.open) .pane-title { display: none; }
+  .pane:not(.open) .pn-hero { display: flex; flex-direction: row; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; padding: 9px 14px; border-radius: 12px; }
+  .pane:not(.open) .pn-hero .pn-v { font-size: 18px; }
+  .pane:not(.open) .pn-hero .pn-d { flex-basis: 100%; font-size: 11.5px; }
+}
+@media (min-width: 700px) and (max-width: 1279px) {
+  .pane.open .pane-in { grid-template-columns: minmax(200px, .9fr) minmax(220px, 1fr) minmax(240px, 1.15fr); }
+}
+@media (max-width: 1279px) {
+  .pane.open .pn-hero { align-self: start; justify-content: flex-start; padding: 14px 16px; }
+  .pane.open .pn-hero .pn-v { font-size: 26px; }
+}
+/* 넓은 태블릿 화면: 자산군을 2열로 나눠 높이를 다른 칸과 맞춤 */
+@media (min-width: 1000px) and (max-width: 1279px) {
+  .pane.open .pane-in:has(.pn-groups) { grid-template-columns: minmax(190px, .8fr) minmax(210px, .9fr) minmax(360px, 1.7fr); }
+  .pane.open .pn-groups { display: grid; grid-template-columns: 1fr 1fr; column-gap: 22px; row-gap: 7px; align-content: start; }
+  .pane.open .pn-groups > .pn-k { grid-column: 1 / -1; }
+  .pane.open .pn-groups .pn-row { min-width: 0; }
+}
+/* 요약 상자 숫자 간격: 수치와 %는 띄우고, 2열 자산군은 이름-수치를 가깝게 + 가운데 흐린 세로선 */
+.pn-row b .muted { margin-left: 7px; }
+@media (min-width: 1000px) and (max-width: 1279px) {
+  .pane.open .pane-in:has(.pn-groups) { grid-template-columns: minmax(190px, .8fr) minmax(210px, .9fr) max-content; }
+  .pane.open .pn-groups { position: relative; grid-template-columns: 220px 220px; column-gap: 32px; padding-right: 18px; }
+  .pane.open .pn-groups .pn-row { display: grid; grid-template-columns: 5.2em 1fr; column-gap: 8px; }
+  .pane.open .pn-groups .pn-row b { justify-self: end; white-space: nowrap; }
+  .pane.open .pn-groups .pn-row b .muted { display: inline-block; min-width: 3.4em; text-align: right; }
+  .pane.open .pn-groups::after { content: ''; position: absolute; left: calc(14px + 220px + 16px); top: 34px; bottom: 12px; width: 1px; background: color-mix(in srgb, var(--ink2) 18%, transparent); }
+}
+/* 자산·부채 칸도 이름-금액을 가깝게(넓은 태블릿 화면) */
+@media (min-width: 1000px) and (max-width: 1279px) {
+  .pane.open .pane-in:has(.pn-groups) { grid-template-columns: minmax(190px, 1fr) max-content max-content; }
+  .pane.open .pn-list:not(.pn-groups) { padding-right: 18px; }
+  .pane.open .pn-list:not(.pn-groups) .pn-row { display: grid; grid-template-columns: 5.2em minmax(6.5em, auto); column-gap: 14px; }
+  .pane.open .pn-list:not(.pn-groups) .pn-row b { justify-self: end; white-space: nowrap; }
+}
+
 </style>
 </head>
 <body class="locked">
@@ -3488,7 +3539,7 @@ const basisNote = (text) => `<p class="muted small basis">${text} ${whyBtn('basi
 
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><g transform="translate(256 256) scale(0.928) translate(-262.5 -296.5)"><rect x="104" y="250" width="80" height="96" rx="18" fill="#f6f5f2" opacity=".55"/><rect x="212" y="176" width="80" height="170" rx="18" fill="#f6f5f2" opacity=".8"/><rect x="320" y="96" width="80" height="250" rx="18" fill="#f6f5f2" opacity="1"/><g transform="rotate(-6 256 384)"><rect x="100.0" y="320.0" width="336" height="164" rx="21.3" fill="#c9962e"/><rect x="88.0" y="302.0" width="336" height="164" rx="21.3" fill="#f2c14e"/><rect x="101.0" y="315.0" width="310" height="138" rx="12.8" fill="none" stroke="#1f4d3a" stroke-opacity=".3" stroke-width="6"/><circle cx="256" cy="384" r="50.8" fill="#1f4d3a"/><g fill="none" stroke="#f2c14e" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="8.1" d="M234.2 364.7 L245.1 403.3 L256.0 372.8 L266.9 403.3 L277.8 364.7"/><path stroke-width="5.0" d="M227.3 379.0 H284.7 M227.3 389.0 H284.7"/></g><circle cx="135.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/><circle cx="377.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/></g></g></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -6668,7 +6719,7 @@ function summaryPane() {
       const prev = list.at(-2)?.sum;
       out.push(paneCard(`순자산 (${eOn.own && eOn.lease ? '모두 포함' : [eOn.own ? '' : '보유 부동산 제외', eOn.lease ? '' : '거주 부동산 제외'].filter(Boolean).join(' · ')})`, `${man(sum.net)}원`, [prev ? `직전 스냅샷 대비 ${sMan(sum.net - prev.net)}` : ''].filter(Boolean).join(' · '), 'pn-hero'));
       out.push(paneRows('자산·부채', [['총자산', man(sum.assets)], ['총부채', man(sum.debt), 'neg'], ['유동자산', man(sum.liquid)]]));
-      out.push(paneRows('자산군', BS_GROUPS.filter((g) => sum.groups[g]).map((g) => [`<i class="sw" style="background:${GROUP_COLOR[g]}"></i>${g}`, `${man(sum.groups[g])} <span class="muted">${pct((sum.groups[g] / (sum.assets || 1)) * 100)}</span>`])));
+      out.push(paneRows('자산군', BS_GROUPS.filter((g) => sum.groups[g]).map((g) => [`<i class="sw" style="background:${GROUP_COLOR[g]}"></i>${g}`, `${man(sum.groups[g])} <span class="muted">${pct((sum.groups[g] / (sum.assets || 1)) * 100)}</span>`]), 'pn-groups'));
     } else out.push(paneCard('자산', '뱅샐 파일을 넣으면 표시'));
   } else if (v === 'cash') {
     const r = periodRange('cash', months, { complete: true });

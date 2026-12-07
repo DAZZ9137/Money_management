@@ -228,7 +228,7 @@ function summaryPane() {
       const prev = list.at(-2)?.sum;
       out.push(paneCard(`순자산 (${eOn.own && eOn.lease ? '모두 포함' : [eOn.own ? '' : '보유 부동산 제외', eOn.lease ? '' : '거주 부동산 제외'].filter(Boolean).join(' · ')})`, `${man(sum.net)}원`, [prev ? `직전 스냅샷 대비 ${sMan(sum.net - prev.net)}` : ''].filter(Boolean).join(' · '), 'pn-hero'));
       out.push(paneRows('자산·부채', [['총자산', man(sum.assets)], ['총부채', man(sum.debt), 'neg'], ['유동자산', man(sum.liquid)]]));
-      out.push(paneRows('자산군', BS_GROUPS.filter((g) => sum.groups[g]).map((g) => [`<i class="sw" style="background:${GROUP_COLOR[g]}"></i>${g}`, `${man(sum.groups[g])} <span class="muted">${pct((sum.groups[g] / (sum.assets || 1)) * 100)}</span>`])));
+      out.push(paneRows('자산군', BS_GROUPS.filter((g) => sum.groups[g]).map((g) => [`<i class="sw" style="background:${GROUP_COLOR[g]}"></i>${g}`, `${man(sum.groups[g])} <span class="muted">${pct((sum.groups[g] / (sum.assets || 1)) * 100)}</span>`]), 'pn-groups'));
     } else out.push(paneCard('자산', '뱅샐 파일을 넣으면 표시'));
   } else if (v === 'cash') {
     const r = periodRange('cash', months, { complete: true });
