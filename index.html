@@ -1055,6 +1055,29 @@ html:not(.nav-t) .topbar .tabs button:not(.nav-pos), html.nav-b .topbar .tabs bu
   .pane.open .pn-list:not(.pn-groups) .pn-row { display: grid; grid-template-columns: 5.2em minmax(6.5em, auto); column-gap: 14px; }
   .pane.open .pn-list:not(.pn-groups) .pn-row b { justify-self: end; white-space: nowrap; }
 }
+/* 폴드 펼침(860~999px): 순자산·자산·부채를 좁혀 세 칸 한 줄 + 자산군 2열 */
+@media (min-width: 860px) and (max-width: 999px) {
+  .pane.open .pane-in:has(.pn-groups) { grid-template-columns: minmax(140px, 1fr) max-content max-content; gap: 8px; }
+  .pane.open .pane-in:has(.pn-groups) .pn-hero { padding: 12px 14px; }
+  .pane.open .pane-in:has(.pn-groups) .pn-hero .pn-v { font-size: 22px; }
+  .pane.open .pane-in:has(.pn-groups) .pn { padding-left: 12px; }
+  .pane.open .pn-list:not(.pn-groups) { padding-right: 16px; }
+  .pane.open .pn-list:not(.pn-groups) .pn-row { display: grid; grid-template-columns: 4.3em minmax(5em, auto); column-gap: 10px; }
+  .pane.open .pn-list:not(.pn-groups) .pn-row b { justify-self: end; white-space: nowrap; }
+  .pane.open .pn-groups { position: relative; display: grid; grid-template-columns: 1fr 1fr; column-gap: 30px; row-gap: 7px; align-content: start; }
+  .pane.open .pn-groups > .pn-k { grid-column: 1 / -1; }
+  .pane.open .pn-groups .pn-row { display: grid; grid-template-columns: 4.6em 1fr; column-gap: 6px; min-width: 0; }
+  .pane.open .pn-groups .pn-row b { justify-self: end; white-space: nowrap; }
+  .pane.open .pn-groups .pn-row b .muted { display: inline-block; min-width: 3.4em; text-align: right; }
+  .pane.open .pn-groups::after { content: ''; position: absolute; left: 50%; top: 34px; bottom: 12px; width: 1px; background: color-mix(in srgb, var(--ink2) 18%, transparent); }
+}
+@media (min-width: 860px) and (max-width: 999px) {
+  .pane.open .pn-groups { grid-template-columns: repeat(2, max-content); justify-content: start; column-gap: 0; row-gap: 0; }
+  .pane.open .pn-groups::after { display: none; }
+  .pane.open .pn-groups .pn-row { padding: 3.5px 12px 3.5px 0; }
+  .pane.open .pn-groups .pn-row:nth-child(odd) { padding: 3.5px 0 3.5px 12px; border-left: 1px solid color-mix(in srgb, var(--ink2) 18%, transparent); }
+}
+@media (min-width: 860px) and (max-width: 999px) { .pane.open .pn-groups .pn-row { grid-template-columns: 5.6em 1fr; } }
 
 </style>
 </head>
@@ -3539,7 +3562,7 @@ const basisNote = (text) => `<p class="muted small basis">${text} ${whyBtn('basi
 
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.0.2';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><g transform="translate(256 256) scale(0.928) translate(-262.5 -296.5)"><rect x="104" y="250" width="80" height="96" rx="18" fill="#f6f5f2" opacity=".55"/><rect x="212" y="176" width="80" height="170" rx="18" fill="#f6f5f2" opacity=".8"/><rect x="320" y="96" width="80" height="250" rx="18" fill="#f6f5f2" opacity="1"/><g transform="rotate(-6 256 384)"><rect x="100.0" y="320.0" width="336" height="164" rx="21.3" fill="#c9962e"/><rect x="88.0" y="302.0" width="336" height="164" rx="21.3" fill="#f2c14e"/><rect x="101.0" y="315.0" width="310" height="138" rx="12.8" fill="none" stroke="#1f4d3a" stroke-opacity=".3" stroke-width="6"/><circle cx="256" cy="384" r="50.8" fill="#1f4d3a"/><g fill="none" stroke="#f2c14e" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="8.1" d="M234.2 364.7 L245.1 403.3 L256.0 372.8 L266.9 403.3 L277.8 364.7"/><path stroke-width="5.0" d="M227.3 379.0 H284.7 M227.3 389.0 H284.7"/></g><circle cx="135.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/><circle cx="377.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/></g></g></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
