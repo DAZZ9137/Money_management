@@ -288,7 +288,7 @@ function investFlows() {
 function pdfScopeSeries() {
   const b = S.store.broker;
   const accts = [...new Set(b.rows.map((x) => x.acct))];
-  const rx = accts.map((a) => (a.startsWith('kiwoom') ? /키움/ : a.startsWith('mirae') ? /미래에셋/ : null)).filter(Boolean);
+  const rx = accts.map((a) => (a.startsWith('kiwoom') ? /키움/ : a.startsWith('mirae') ? /미래에셋/ : a.startsWith('meritz') ? /메리츠/ : null)).filter(Boolean);
   const cashAt = (m) => accts.reduce((s, a) => s + ([...b.rows].filter((x) => x.acct === a && x.bal != null && x.d.slice(0, 7) <= m).at(-1)?.bal || 0), 0);
   const firstOf = Object.fromEntries(accts.map((a) => [a, b.rows.find((x) => x.acct === a)?.d.slice(0, 7)]));
   return snapSummaries().filter(({ sum }) => accts.every((a) => firstOf[a] && sum.month >= firstOf[a])).map(({ snap, sum }) => {
@@ -449,7 +449,7 @@ function holdingsRows(H, totalV) {
   const A = S.store.broker.rows.length ? brokerAnalysis() : null;
   const pos = new Map();
   if (A) for (const [k, a] of Object.entries(A.accts)) for (const p of a.positions) { const key = `${k.split(':')[0]}|${normName(p.name)}`; const o = pos.get(key) || { qty: 0, cost: 0 }; o.qty += p.qty; o.cost += p.cost; pos.set(key, o); }
-  const bk = (b) => (/키움/.test(b) ? 'kiwoom' : /미래/.test(b) ? 'mirae' : null);
+  const bk = (b) => (/키움/.test(b) ? 'kiwoom' : /미래/.test(b) ? 'mirae' : /메리츠/.test(b) ? 'meritz' : null);
   return H.map((h) => {
     const p = bk(h.broker) && pos.get(`${bk(h.broker)}|${normName(h.name)}`);
     return { ...h, gain: h.value - h.principal, pct: h.returnPct, w: (h.value / (totalV || 1)) * 100, qty: p ? p.qty : null, avg: p && p.qty ? p.cost / p.qty : null, type: h.kind || '기타' };

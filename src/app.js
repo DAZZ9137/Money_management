@@ -1,6 +1,6 @@
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '1.0.3';
+const APP_VERSION = '1.1.0';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><g transform="translate(256 256) scale(0.928) translate(-262.5 -296.5)"><rect x="104" y="250" width="80" height="96" rx="18" fill="#f6f5f2" opacity=".55"/><rect x="212" y="176" width="80" height="170" rx="18" fill="#f6f5f2" opacity=".8"/><rect x="320" y="96" width="80" height="250" rx="18" fill="#f6f5f2" opacity="1"/><g transform="rotate(-6 256 384)"><rect x="100.0" y="320.0" width="336" height="164" rx="21.3" fill="#c9962e"/><rect x="88.0" y="302.0" width="336" height="164" rx="21.3" fill="#f2c14e"/><rect x="101.0" y="315.0" width="310" height="138" rx="12.8" fill="none" stroke="#1f4d3a" stroke-opacity=".3" stroke-width="6"/><circle cx="256" cy="384" r="50.8" fill="#1f4d3a"/><g fill="none" stroke="#f2c14e" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="8.1" d="M234.2 364.7 L245.1 403.3 L256.0 372.8 L266.9 403.3 L277.8 364.7"/><path stroke-width="5.0" d="M227.3 379.0 H284.7 M227.3 389.0 H284.7"/></g><circle cx="135.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/><circle cx="377.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/></g></g></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;
@@ -910,14 +910,39 @@ function loadPdfjs() {
     return m;
   }).catch((e) => { pdfjsLoading = null; throw new Error(`PDF 읽기 도구를 불러오지 못했습니다(${e.message}). 인터넷 연결을 확인하세요.`); }));
 }
-/** PDF 한 개 읽기: 저장된 비밀번호 → 없으면/틀리면 code 'password' */
-async function readBrokerPdf(it, password) {
-  const pdfjs = await loadPdfjs();
-  const pages = await pdfToLines(it.buffer, { password, pdfjs, onProgress: (i, n) => { if (n > 40) Sync.set('busy', `${it.name} 읽는 중… ${i}/${n}쪽`); } });
-  const r = parseBrokerPdf(pages);
-  r.summary = summarizeFile(r);
-  return r;
+/** 양식 분석용 요약: 앞 3쪽의 줄·좌표(계좌번호·주민번호·이름은 가림). 새 증권사 양식을 추가할 때 개발자에게 보내는 파일 */
+function pdfDiag(pages, name) {
+  const SENS = /계\s*좌\s*번\s*호|계\s*좌\s*명|성\s*명|고\s*객\s*명|예금주|실명|ID번호|주민|발급번호|조회정보/;
+  const mask = (t) => (/\*/.test(t) || (/^\d{3,}(-\d+)+$/.test(t) && !/^\d{4}-\d{2}-\d{2}$/.test(t)) || /^\d{6}-/.test(t) ? '▒▒▒' : t);
+  const take = (pg) => pg.map((l) => {
+    const sens = SENS.test(l.text.replace(/\s+/g, ''));
+    return { y: Math.round(l.y), t: l.toks.map((t) => [sens && (/\d/.test(t.s) || /[가-힣]-/.test(t) || /^\/?[가-힣]{2,4}$/.test(t.s) && l.toks.indexOf(t) > 0) ? '▒▒▒' : mask(t.s), Math.round(t.x0), Math.round(t.x1)]) };
+  });
+  return JSON.stringify({ app: APP_VERSION, file: name.replace(/[가-힣A-Za-z]+(?=_)/, '○'), pages: pages.length, sample: [0, 1, 2, pages.length - 1].filter((v, i, a2) => v >= 0 && a2.indexOf(v) === i && pages[v]).map((i) => ({ page: i + 1, lines: take(pages[i]) })) });
 }
+/** PDF 한 개 읽기: 기억한 비밀번호를 차례로 시도 → 모두 안 맞으면 code 'password' */
+async function readBrokerPdf(it, passwords) {
+  const pdfjs = await loadPdfjs();
+  let lastErr;
+  for (const pw of passwords.length ? passwords : [undefined]) {
+    let pages;
+    try {
+      pages = await pdfToLines(it.buffer, { password: pw, pdfjs, onProgress: (i, n) => { if (n > 40) Sync.set('busy', `${it.name} 읽는 중… ${i}/${n}쪽`); } });
+    } catch (e) {
+      if (e.code === 'password') { lastErr = e; continue; }
+      throw e;
+    }
+    let r;
+    try { r = parseBrokerPdf(pages); } catch (e) { if (e.code === 'format') e.diag = pdfDiag(pages, it.name); throw e; }
+    r.summary = summarizeFile(r);
+    r.pwUsed = pw || null;
+    return r;
+  }
+  throw lastErr;
+}
+const pdfPasswords = (extra) => [...new Set([extra, ...(S.store.settings.pdfPasswords || []), S.store.settings.pdfPassword].filter(Boolean))];
+const mmFail = (mt) => `${mt}!${APP_VERSION}`;                       // 이 앱 버전에서 읽지 못한 파일 표시(앱이 새로워지면 다시 시도)
+const markDone = (mark, mt) => mark === mt || mark === mmFail(mt);
 /** 여러 PDF를 읽어 미리보기(S.pendingBroker)로 올린다. auto면 읽힌 파일은 바로 저장 */
 async function ingestPdfs(items, { auto = false } = {}) {
   const st = S.store;
@@ -925,11 +950,11 @@ async function ingestPdfs(items, { auto = false } = {}) {
   for (const it of items) {
     const base = { name: it.name, origin: it.origin || '내 컴퓨터', driveMeta: it.driveMeta || null };
     try {
-      const r = await readBrokerPdf(it, it.password ?? st.settings.pdfPassword);
+      const r = await readBrokerPdf(it, pdfPasswords(it.password));
       out.push({ ...base, ok: true, r });
     } catch (e) {
       if (e.code === 'password') out.push({ ...base, ok: false, needPassword: true, wrong: e.wrong, buffer: it.buffer, error: e.message });
-      else out.push({ ...base, ok: false, error: e.message, sample: e.sample });
+      else out.push({ ...base, ok: false, error: e.message, sample: e.sample, diag: e.diag });
     }
   }
   Sync.set(Sync.connected() ? 'ok' : 'off');
@@ -1005,20 +1030,23 @@ async function checkDriveSources({ quiet = false } = {}) {
   try {
     Sync.set('busy', '드라이브에서 새 가계부·뱅샐·증권사 파일 확인 중…');
     const mm = await Drive.latestMoneyManagerBackup();
-    if (mm && pr.applied.mm?.modifiedTime !== mm.modifiedTime) {
-      const r = parseMoneyManagerBackup(await Drive.bytes(mm.id), mm.name);
+    const am = pr.applied.mm, mmSkip = am && am.modifiedTime === mm?.modifiedTime && (!am.failVer || am.failVer === APP_VERSION);
+    if (mm && !mmSkip) {
+      let r;
+      try { r = parseMoneyManagerBackup(await Drive.bytes(mm.id), mm.name); } catch (e) { r = { ok: false, error: e.message }; }
+      if (!r.ok) { pr.applied.mm = { name: mm.name, modifiedTime: mm.modifiedTime, id: mm.id, failVer: APP_VERSION }; done.push(`${mm.name}: ${r.error}`); }
       if (r.ok) {
         const plan = planImport(st.transactions, [{ name: mm.name, lastModified: Date.parse(mm.modifiedTime), transactions: r.transactions }]);
         st.transactions = plan.merged;
         st.imports.push({ at: new Date().toISOString(), files: [mm.name], months: plan.months, count: plan.incomingCount, auto: true });
         done.push(`편한가계부 ${plan.months.length}개월 ${nf.format(plan.incomingCount)}건`);
       }
-      pr.applied.mm = { name: mm.name, modifiedTime: mm.modifiedTime, id: mm.id }; pr.lastMm = pr.applied.mm;
+      if (r.ok) { pr.applied.mm = { name: mm.name, modifiedTime: mm.modifiedTime, id: mm.id }; pr.lastMm = pr.applied.mm; }
     }
     // 뱅샐 ZIP: 아직 반영하지 않은 파일을 모두 읽는다(과거 연도 파일의 가계부 내역이 있어야 과거 잔액을 복원할 수 있다). 기간이 이른 파일부터.
     pr.applied.bsFiles ||= {};
     if (pr.applied.bs?.id && !pr.applied.bsFiles[pr.applied.bs.id]) pr.applied.bsFiles[pr.applied.bs.id] = pr.applied.bs.modifiedTime;
-    const zips = (await Drive.allBanksalad()).filter((f) => pr.applied.bsFiles[f.id] !== f.modifiedTime)
+    const zips = (await Drive.allBanksalad()).filter((f) => !markDone(pr.applied.bsFiles[f.id], f.modifiedTime))
       .sort((a, b) => (ledgerRange(a.name)?.to || '').localeCompare(ledgerRange(b.name)?.to || '') || a.modifiedTime.localeCompare(b.modifiedTime));
     let bsOk = 0, bsRows = 0, bsLocked = null;
     const bsMonths = new Set();
@@ -1038,12 +1066,12 @@ async function checkDriveSources({ quiet = false } = {}) {
         if (b.ok) { pr.applied.bs = meta; pr.lastBs = meta; }
       } catch (e) {
         if (e.code === 'password') bsLocked = { ...base, needPassword: true };
-        else pr.applied.bsFiles[f.id] = f.modifiedTime;   // 뱅샐 파일이 아닌 ZIP 등 읽을 수 없는 파일은 다시 시도하지 않는다
+        else pr.applied.bsFiles[f.id] = mmFail(f.modifiedTime);   // 읽을 수 없는 ZIP은 이 앱 버전에서는 다시 시도하지 않는다(앱이 새로워지면 다시 시도)
       }
     }
     if (bsOk) done.push(`뱅샐 ${bsOk > 1 ? `${bsOk}개 파일 · ` : ''}${[...bsMonths].sort().map(monthLabel).join('·')} 스냅샷${bsRows ? ` · 내역 ${nf.format(bsRows)}건` : ''}`);
     if (bsLocked) { S.pendingBs = bsLocked; done.push('뱅샐 파일은 비밀번호 입력 필요(설정 화면)'); }
-    const pdfs = (await Drive.brokerPdfs()).filter((f) => (pr.applied.pdf ||= {})[f.id] !== f.modifiedTime);
+    const pdfs = (await Drive.brokerPdfs()).filter((f) => !markDone((pr.applied.pdf ||= {})[f.id], f.modifiedTime));
     if (pdfs.length) {
       const items = [];
       for (const f of pdfs.reverse()) items.push({ name: f.name, buffer: await Drive.bytes(f.id), origin: `구글드라이브 · ${fmtTime(f.modifiedTime)} 저장`, driveMeta: { id: f.id, modifiedTime: f.modifiedTime } });
@@ -1051,7 +1079,7 @@ async function checkDriveSources({ quiet = false } = {}) {
       for (const x of res.saved) { pr.applied.pdf[x.driveMeta.id] = x.driveMeta.modifiedTime; done.push(`${BROKERS[x.r.broker]} ${x.r.from?.slice(0, 7) || ''}~${x.r.to?.slice(0, 7) || ''} ${nf.format(x.r.rows.length)}건`); }
       for (const x of res.rest) {
         if (x.needPassword) done.push(`${x.name}: 비밀번호 입력 필요(설정 화면)`);
-        else { pr.applied.pdf[x.driveMeta.id] = x.driveMeta.modifiedTime; done.push(`${x.name}: ${x.error}`); }
+        else { pr.applied.pdf[x.driveMeta.id] = mmFail(x.driveMeta.modifiedTime); done.push(`${x.name}: ${x.error}`); }
       }
     }
     await DB.set(kP(), pr);
@@ -1123,9 +1151,9 @@ function ingestCard() {
       <span class="muted">편한가계부 백업(.mmbak)·엑셀(.xlsx), 뱅크샐러드 ZIP, 증권사 거래내역 PDF, ETF쇼핑 포트폴리오 엑셀을 자동으로 구분합니다. 파일은 이 기기 안에서만 읽고 원본은 보관하지 않습니다.</span>
     </label>
     ${bsHtml}${txHtml}${brHtml}${etfPendingHtml()}
-    <div class="row mt-s"><button id="src-check">드라이브 새 파일 확인·반영</button>
+    <div class="row mt-s"><button id="src-check">드라이브 새 파일 확인·반영</button><button id="src-all" class="ghost" title="이미 반영한 파일도 모두 다시 읽습니다. 같은 기간은 새 내용으로 바뀌고 중복되지 않습니다.">드라이브 자료 전부 다시 불러오기</button>
       <label class="check inline wrap-ok"><input type="checkbox" id="auto-src" ${pr.autoSources !== false ? 'checked' : ''}> 드라이브와 맞출 때 드라이브에 올라온 새 편한가계부 백업·뱅샐·증권사 PDF를 자동 반영</label></div>
-    ${st.settings.pdfPassword ? '<p class="muted small">증권사 PDF 비밀번호를 기억하고 있습니다(PIN으로 암호화 보관). <button class="link" id="pdf-forget">잊기</button></p>' : ''}
+    ${pdfPasswords().length ? `<p class="muted small">증권사 PDF 비밀번호 ${pdfPasswords().length}개를 기억하고 있습니다(PIN으로 암호화 보관, 파일마다 맞는 것을 자동으로 씁니다). <button class="link" id="pdf-forget">모두 잊기</button></p>` : ''}
     ${st.settings.bsPassword ? '<p class="muted small">뱅크샐러드 비밀번호를 기억하고 있습니다(자동 반영에 사용). <button class="link" id="bs-forget">잊기</button></p>' : '<p class="muted small">자동 반영하려면 뱅샐 파일을 한 번 열 때 "비밀번호 기억"을 체크하세요.</p>'}
   </section>`;
 }
@@ -1147,6 +1175,13 @@ function etfPendingHtml() {
     <div class="row"><button class="primary" id="etf-ok" ${nT ? '' : 'disabled'}>저장 (${p.accts.length}개 계좌 · 거래 ${nf.format(nT)}건)</button><button class="ghost" id="etf-cancel">취소</button></div>
   </div>`;
 }
+/** 비밀번호가 필요한 파일을 사람(파일명 첫 마디)별로 세어 보여 준다 */
+function pwGroups(list) {
+  const g = new Map();
+  for (const x of list) { const k = x.name.includes('_') ? x.name.split('_')[0] : x.name.replace(/\.pdf$/i, ''); g.set(k, (g.get(k) || 0) + 1); }
+  const arr = [...g];
+  return arr.length > 6 ? `${arr.length}개 묶음(${arr.slice(0, 5).map(([k, n]) => `${esc(k)} ${n}`).join(', ')} 등)` : arr.map(([k, n]) => `${esc(k)} ${n}개`).join(' · ');
+}
 function brokerPendingHtml() {
   const list = S.pendingBroker || [];
   if (!list.length) return '';
@@ -1161,8 +1196,9 @@ function brokerPendingHtml() {
     return out.join(' · ');
   };
   return `<div class="preview" id="pdf-preview"><h3>증권사 PDF 미리보기</h3>
-    ${needPw.length ? `<form id="pdf-pw" class="inline-form"><label>PDF 비밀번호 (${needPw.map((x) => esc(x.name)).join(', ')})${needPw.some((x) => x.wrong) ? ' <span class="neg small">틀렸습니다</span>' : ''}<input name="pw" type="password" required autocomplete="off" inputmode="numeric"></label>
-      <label class="check inline"><input type="checkbox" name="keep" checked> 기억 (PIN으로 암호화해 보관, 자동 반영에 사용)</label><button class="primary">열기</button></form>` : ''}
+    ${needPw.length ? `<form id="pdf-pw" class="inline-form"><label>비밀번호가 필요한 PDF ${needPw.length}개: ${pwGroups(needPw)}${needPw.some((x) => x.wrong) ? ' <span class="neg small">기억한 비밀번호와 방금 넣은 비밀번호로는 열리지 않았습니다</span>' : ''}<input name="pw" type="password" required autocomplete="off" inputmode="numeric" placeholder="비밀번호 하나씩 넣어 주세요"></label>
+      <label class="check inline"><input type="checkbox" name="keep" checked> 열린 비밀번호는 기억 (PIN으로 암호화해 보관, 파일마다 알아서 맞는 것을 씁니다)</label><button class="primary">열기</button>
+      <p class="muted small">사람마다 비밀번호가 다르면 하나 넣고 열기 → 열린 파일은 바로 반영 대기, 남은 파일은 이어서 다음 비밀번호를 물어봅니다.</p></form>` : ''}
     ${ok.length ? `<div class="scroll"><table class="tbl"><thead><tr><th>파일</th><th>양식·계좌</th><th>기간</th><th class="r">거래</th><th class="r">매매</th><th class="r">집계 제외</th><th class="r">외부 입금</th><th class="r">외부 출금</th><th>검증</th></tr></thead><tbody>
       ${ok.map((x) => `<tr><td>${esc(x.name)}<div class="muted small">${esc(x.origin)}</div></td><td>${esc(FORMATS[x.r.format])}<div class="muted small">${esc(BROKERS[x.r.broker])} ${esc(x.r.acct)}</div></td><td class="nowrap">${period(x.r)}</td>
         <td class="r">${nf.format(x.r.rows.length)}</td><td class="r">${nf.format(x.r.summary.trades)}</td><td class="r">${nf.format(x.r.summary.excluded)}</td><td class="r nowrap">${won(x.r.summary.extIn)}</td><td class="r nowrap">${won(x.r.summary.extOut)}</td><td class="small">${checkTxt(x.r)}</td></tr>`).join('')}
@@ -1170,7 +1206,7 @@ function brokerPendingHtml() {
       <ul class="plan muted small"><li>같은 계좌의 같은 기간 거래는 새 파일 내용으로 바꿉니다(중복 없음).</li><li>집계 제외: 미래에셋 결제 기록(매매와 같은 금액이 한 번 더 적힘)·키움 원화대용(미국주식 주문용 내부 처리).</li>
       ${ok.some((x) => x.r.summary.guess) ? '<li>출처가 적혀 있지 않은 입금(키움)은 <b>외부 입금</b>으로 봅니다. 투자 → 증권사 실적에서 바꿀 수 있습니다.</li>' : ''}</ul>
       <div class="row"><button class="primary" id="pdf-ok">저장</button><button class="ghost" id="pdf-cancel">취소</button></div>` : `<div class="row"><button class="ghost" id="pdf-cancel">닫기</button></div>`}
-    ${bad.map((x) => `<p class="neg small">${esc(x.name)}: ${esc(x.error)}${x.sample ? `<br><span class="muted">첫 줄: ${esc(x.sample.slice(0, 120))}</span><br><span class="muted">새 증권사 양식이면 이 PDF로 읽기 기능을 추가할 수 있습니다.</span>` : ''}</p>`).join('')}
+    ${bad.map((x) => `<p class="neg small">${esc(x.name)}: ${esc(x.error)}${x.sample ? `<br><span class="muted">첫 줄: ${esc(x.sample.slice(0, 120))}</span><br><span class="muted">새 증권사 양식이면 이 PDF로 읽기 기능을 추가할 수 있습니다.</span>${x.diag ? ` <button type="button" class="link pdf-diag" data-n="${esc(x.name)}">양식 분석 파일 받기(계좌·주민번호 가림)</button>` : ''}` : ''}</p>`).join('')}
   </div>`;
 }
 function bindIngest() {
@@ -1196,6 +1232,19 @@ function bindIngest() {
     await ingest([{ name: f.name, lastModified: Date.parse(f.modifiedTime), buffer: buf, origin: `구글드라이브 · ${fmtTime(f.modifiedTime)} 저장`, driveKey: key === 'lastMm' ? 'mm' : 'bs', driveMeta: meta }]);
   }, { read: true });
   $('#src-check').onclick = () => withDrive(() => checkDriveSources(), { read: true });
+  $('#src-all').onclick = () => withDrive(async () => {
+    if (!confirm('드라이브의 가계부·뱅샐·증권사 파일을 처음부터 모두 다시 읽습니다. 같은 기간은 새 내용으로 바뀌며 중복되지 않습니다. 계속할까요?')) return;
+    S.profile.applied = {}; S.pendingBroker = null; await DB.set(kP(), S.profile);
+    await checkDriveSources();
+  }, { read: true });
+  document.querySelectorAll('.pdf-diag').forEach((b) => { b.onclick = () => {
+    const x = (S.pendingBroker || []).find((y) => y.name === b.dataset.n);
+    if (!x?.diag) return;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([x.diag], { type: 'application/json' }));
+    a.download = `pdf_양식분석_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }; });
   $('#auto-src').onchange = async (e) => { S.profile.autoSources = e.target.checked; await DB.set(kP(), S.profile); };
   $('#mm-drive').onclick = () => fromDrive(() => Drive.latestMoneyManagerBackup(), 'lastMm', '편한가계부 백업(.mmbak)');
   $('#bs-drive').onclick = () => fromDrive(() => Drive.latestBanksalad(), 'lastBs', '뱅크샐러드 ZIP');
@@ -1224,11 +1273,11 @@ function bindIngest() {
     } catch (err) { toast(err.message || '열지 못했습니다.', 'error'); pw.pw.select(); }
   };
   if ($('#bs-forget')) $('#bs-forget').onclick = async () => { delete st.settings.bsPassword; await persist(); renderApp(); };
-  if ($('#pdf-forget')) $('#pdf-forget').onclick = async () => { delete st.settings.pdfPassword; await persist(); renderApp(); };
+  if ($('#pdf-forget')) $('#pdf-forget').onclick = async () => { delete st.settings.pdfPassword; delete st.settings.pdfPasswords; await persist(); renderApp(); };
   $('#pdf-drive').onclick = () => withDrive(async () => {
     toast('드라이브에서 증권사 PDF를 찾는 중…');
     const files = await Drive.brokerPdfs();
-    const fresh = files.filter((f) => (S.profile.applied?.pdf || {})[f.id] !== f.modifiedTime);
+    const fresh = files.filter((f) => !markDone((S.profile.applied?.pdf || {})[f.id], f.modifiedTime));
     if (!files.length) return toast('셀프자산관리 폴더(또는 편한가계부 백업·뱅샐 폴더)에 PDF가 없습니다.', 'error');
     const pick = fresh.length ? fresh : files.slice(0, 1);
     const items = [];
@@ -1244,7 +1293,9 @@ function bindIngest() {
     S.pendingBroker = S.pendingBroker.filter((x) => !x.needPassword);
     toast('PDF 읽는 중…');
     await ingestPdfs(waiting.map((x) => ({ name: x.name, buffer: x.buffer, origin: x.origin, driveMeta: x.driveMeta, password: pw })));
-    if (keep && S.pendingBroker.some((x) => x.ok)) { st.settings.pdfPassword = pw; await persist(); }
+    const opened = S.pendingBroker.filter((x) => x.ok && x.r.pwUsed === pw).length, left = S.pendingBroker.filter((x) => x.needPassword).length;
+    if (keep && opened) { const set = new Set([...(st.settings.pdfPasswords || []), st.settings.pdfPassword, pw].filter(Boolean)); st.settings.pdfPasswords = [...set].slice(-12); delete st.settings.pdfPassword; await persist(); }
+    toast(opened ? `${opened}개를 열었습니다.${left ? ` 남은 ${left}개는 다른 비밀번호가 필요합니다.` : ''}` : '이 비밀번호로는 열리지 않았습니다. 다른 사람 파일이면 그 사람 비밀번호를 넣어 보세요.', opened ? 'ok' : 'error');
     renderApp(); $('#pdf-preview')?.scrollIntoView({ block: 'start' });
   };
   if ($('#pdf-cancel')) $('#pdf-cancel').onclick = () => { S.pendingBroker = null; renderApp(); };

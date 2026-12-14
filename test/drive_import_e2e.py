@@ -79,5 +79,10 @@ with sync_playwright() as pw:
     k = [re.sub(r'\s+', ' ', x) for x in p.locator('#inv-bs .kpis .kpi').all_inner_texts()] or ['(뱅샐 기간 분석 카드 없음)']
     print('10) 투자 요약 카드:'); [print('   ', x[:150]) for x in k]
     print('   ', 'OK: 총투자자산 변화가 미확보로만 끝나지 않음' if not k[0].startswith('총투자자산 변화 미확보') else 'FAIL: 첫 카드가 미확보')
+    # 11) 드라이브 자료 전부 다시 불러오기: 이미 반영한 파일도 처음부터 다시 읽고 오류 없이 끝난다
+    p.on('dialog', lambda d: d.accept())
+    p.click('nav button[data-view=data]'); p.click('.subtabs button[data-sub=import]') if p.locator('.subtabs button[data-sub=import]').count() else None
+    p.wait_for_selector('#src-all'); p.click('#src-all'); p.wait_for_timeout(4000)
+    print('11) 전부 다시 불러오기:', p.inner_text('#toasts').split('\n')[-1])
     b.close()
 print('ERRORS:', errors or '없음')

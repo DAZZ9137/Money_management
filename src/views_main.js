@@ -591,7 +591,7 @@ function viewBroker(el) {
   const snap = st.snapshots.at(-1);
   const bsVal = (p, acct) => {
     if (!snap?.holdings?.length) return null;
-    const br = acct.startsWith('kiwoom') ? /키움/ : acct.startsWith('mirae') ? /미래/ : /./;
+    const br = acct.startsWith('kiwoom') ? /키움/ : acct.startsWith('mirae') ? /미래/ : acct.startsWith('meritz') ? /메리츠/ : /./;
     const hit = snap.holdings.filter((h) => normName(h.name) === normName(p.name) && br.test(h.broker || ''));
     return hit.length ? hit.reduce((s, h) => s + (h.value || 0), 0) : null;
   };

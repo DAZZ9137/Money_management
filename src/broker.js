@@ -86,8 +86,8 @@ function fnv(str) { let h = 0x811c9dc5; for (let i = 0; i < str.length; i++) { h
 const BANKISH = /은행|뱅크|금고|우체국|농협|수협|신협|카카오|토스|케이뱅크|BANK/i;
 const BROKERISH = /증권|투자증권|금융투자|SECURITIES/i;
 
-export const BROKERS = { kiwoom: '키움증권', mirae: '미래에셋증권' };
-export const FORMATS = { kiwoomA: '키움 종합 거래내역 조회', kiwoomB: '키움 잔고 및 거래 명세서', mirae: '미래에셋 거래내역서' };
+export const BROKERS = { kiwoom: '키움증권', mirae: '미래에셋증권', meritz: '메리츠증권' };
+export const FORMATS = { kiwoomA: '키움 종합 거래내역 조회', kiwoomB: '키움 잔고 및 거래 명세서', mirae: '미래에셋 거래내역서', meritz: '메리츠 거래내역 증명서' };
 
 /** 1쪽 텍스트로 양식 판별 */
 export function detectFormat(pages) {
@@ -95,6 +95,7 @@ export function detectFormat(pages) {
   if (/잔고\s*및\s*거래\s*명세서/.test(head)) return 'kiwoomB';
   if (/종합\s*거래내역\s*조회/.test(head)) return 'kiwoomA';
   if (/거래내역서/.test(head) && /(미래에셋|계좌유형|CMARP)/.test(head)) return 'mirae';
+  if (/거래내역\s*증명서/.test(head) && /메리츠/.test(head)) return 'meritz';
   return null;
 }
 
@@ -145,7 +146,7 @@ export function parseBrokerPdf(pages) {
     const sample = (pages[0] || []).slice(0, 8).map((l) => l.text).join(' / ');
     throw Object.assign(new Error('지원하지 않는 증권사 PDF 양식입니다.'), { code: 'format', sample });
   }
-  const r = format === 'kiwoomB' ? parseKiwoomB(pages) : format === 'kiwoomA' ? parseKiwoomA(pages) : parseMirae(pages);
+  const r = format === 'kiwoomB' ? parseKiwoomB(pages) : format === 'kiwoomA' ? parseKiwoomA(pages) : format === 'meritz' ? parseMeritz(pages) : parseMirae(pages);
   r.format = format;
   r.acctKey = `${r.broker}:${r.acct}`;
   r.rows.forEach((x, i) => {
@@ -301,6 +302,87 @@ function parseMirae(pages) {
   return { broker: 'mirae', acct, holder, ...period, rows, notes: [] };
 }
 
+/**
+ * 메리츠증권 거래내역 증명서 (2줄 1건, 가로 A4). 열은 오른쪽 끝 좌표(x1)로 판정한다.
+ * 1줄: 거래일자·NO·적요·상대계좌 | 수량·수수료·이자·거래금액·융자·예수금잔고·원금·통화
+ * 2줄: 처리지점·원거래NO·종목코드·종목명 | 단가·제세금·신용이자·반영금액·유가증권잔고·외화예수금잔고
+ * 해외주식은 '매수대금'(금액 행)을 매매로, '매수'(수량 행)를 결제 기록으로 보고 한쪽만 센다. 슈퍼365 RP는 예수금 이동이라 집계에서 뺀다.
+ */
+function parseMeritz(pages) {
+  const rows = [];
+  let acct = '', holder = '', period = {}, rpKrw = 0, rpInterest = 0;
+  const A1 = [['q', 278, 312], ['f', 316, 346], ['it', 352, 380], ['a', 381, 442], ['loan', 446, 482], ['bal', 583, 640], ['princ', 642, 690], ['days', 745, 778]];
+  const A2 = [['p', 262, 312], ['x', 316, 346], ['cit', 352, 380], ['net', 381, 442], ['hold', 590, 640], ['fcash', 776, 830]];
+  const col = (x1, B) => { for (const [k, lo, hi] of B) if (x1 >= lo && x1 <= hi) return k; return null; };
+  const DATE = /^20\d\d\.\d\d\.\d\d$/, ACCT = /^\d{3,}-\d+-\d+$/;
+  for (const page of pages) {
+    for (let i = 0; i < page.length; i++) {
+      const L = page[i];
+      const flat = L.text.replace(/\s+/g, '');
+      if (!acct && /계좌번호/.test(flat)) { const t = L.toks.find((x) => ACCT.test(x.s)); if (t) acct = maskAccount(t.s); }
+      if (!holder && /^계좌번호/.test(flat)) { const h = L.toks.find((x) => /^\/[가-힣A-Za-z]+$/.test(x.s)); if (h) holder = h.s.slice(1); }
+      if (!period.from) { const m = /(\d{4}\.\d{2}\.\d{2})\s*~\s*(\d{4}\.\d{2}\.\d{2})/.exec(L.text); if (m) period = { from: ymd(m[1]), to: ymd(m[2]) }; }
+      const first = L.toks[0];
+      if (!first || !DATE.test(first.s) || first.x0 > 60) continue;
+      const R = page[i + 1];
+      if (!R) continue;
+      const rec = { cur: 'KRW' };
+      const kindParts = [];
+      let cp = '';
+      for (const t of L.toks.slice(1)) {
+        if (t.x0 < 168 && !isNum(t.s)) { if (t.x0 > 95) kindParts.push(t.s); continue; }
+        if (t.x0 >= 168 && t.x1 < 262 && !isNum(t.s)) { cp += (cp ? ' ' : '') + t.s; continue; }
+        if (/^[A-Z]{3}$/.test(t.s) && t.x0 > 775) { rec.cur = t.s; continue; }
+        if (!isNum(t.s)) continue;
+        const c = col(t.x1, A1);
+        if (c) rec[c] = toNum(t.s);
+      }
+      let code = null;
+      const nm = [];
+      for (const t of R.toks) {
+        if (!isNum(t.s) && t.x0 >= 112 && t.x0 < 160 && !code) { code = t.s; continue; }
+        if (!isNum(t.s) && t.x0 >= 165 && t.x0 < 262) { nm.push(t.s); continue; }
+        if (!isNum(t.s)) continue;
+        const c = col(t.x1, A2);
+        if (c) rec['L2' + c] = toNum(t.s);
+      }
+      const kind0 = kindParts.join('');
+      const base = kind0.replace(/\(소수점\)|\(자체\)/g, '');
+      const fx = rec.cur !== 'KRW';
+      const o = { d: ymd(first.s), n: nm.join(' '), c: code, cur: rec.cur, q: 0, p: 0, a: 0, f: 0, x: 0, fa: 0, bal: null };
+      if (cp) { const parts = cp.split('/'); o.cp = parts[0]; o.cpOwn = !!holder && parts.length > 1 && parts[parts.length - 1] === holder; }
+      if (/^슈퍼365-(USD)?RP(매수|매도)$/.test(base)) {
+        o.k = `슈퍼365 RP ${/매수/.test(base) ? '매수' : '매도'}(원화대용)`;
+        o.a = rec.a || 0; o.n = ''; o.c = null;
+        if (!/USD/.test(base)) { if (rec.L2hold != null) rpKrw = rec.L2hold; rpInterest += rec.it || 0; }
+      } else if (/^해외주식(매수|매도)대금$/.test(base)) {
+        o.k = base.replace('대금', ''); o.q = rec.q || 0; o.p = rec.L2p || 0; o.fa = rec.a || 0; o.f = rec.f || 0;
+      } else if (/^해외주식(매수|매도)$/.test(base)) {
+        o.k = base === '해외주식매수' ? '주식매수출금' : '주식매도입금'; o.q = rec.q || 0; o.p = rec.L2p || 0;
+      } else if (/^주식(매수|매도)$/.test(base)) {
+        o.k = base; o.q = rec.q || 0; o.p = rec.L2p || 0; o.a = rec.a || 0; o.f = rec.f || 0; o.x = rec.L2x || 0;
+      } else if (/^배당금(입금)?$/.test(base)) {
+        o.k = '배당금입금'; o.q = rec.q || 0;
+        if (fx) o.fa = rec.L2net ?? rec.a ?? 0; else { o.a = rec.a || 0; o.x = rec.L2x || 0; }
+      } else if (/^예탁금이용료$/.test(base)) {
+        o.k = '예탁금이용료입금'; o.a = rec.a || 0; o.x = rec.L2x || 0;
+      } else if (/(분할|병합|무상|권리)/.test(base) && /(입고|출고)/.test(base)) {
+        o.k = base; o.q = rec.q || 0;
+      } else if (/환전/.test(base)) {
+        o.k = base; o.a = rec.a || 0; o.fa = rec.L2net ?? 0;
+      } else { o.k = base; o.a = rec.a || 0; o.q = rec.q || 0; }
+      if (!fx && rec.bal != null) o.bal = rec.bal + rpKrw; // 예수금 + RP 원금(슈퍼365는 남는 돈을 RP로 굴림). 외화 행은 예수금 칸이 비어 있어 잔액으로 쓰지 않는다
+      rows.push(o);
+      i += 1;
+    }
+  }
+  const notes = [];
+  const rp = rows.filter((x) => /RP/.test(x.k)).length;
+  if (rp) notes.push(`슈퍼365 RP 자동 매수·매도 ${rp}건은 예수금 이동이라 집계에서 제외했고, 예수금 잔액에는 RP 원금을 더했습니다(RP 이자 ${nfWon(rpInterest)}원은 반영하지 않음).`);
+  return { broker: 'meritz', acct, holder, ...period, rows, notes };
+}
+const nfWon = (n) => Math.round(n || 0).toLocaleString('ko-KR');
+
 // ───────── 파일 단위 검증 ─────────
 /** 이 파일 안에서 확인 가능한 정합성: 결제 기록 = 매매 기록(미래에셋), 예수금 흐름(일 단위), 보유 수량(키움 명세서는 저장소 전체로 따로 확인) */
 function checkFile(r) {
@@ -335,7 +417,7 @@ function checkFile(r) {
     if (/입금|매도/.test(x.k)) return x.a;
     return 0;
   };
-  if (r.format === 'kiwoomA') return out; // 공모 청약 예수금이 따로 표시되는 양식이라 흐름 대조는 생략
+  if (r.format === 'kiwoomA' || r.format === 'meritz') return out; // 공모 청약·RP 자동 매매로 예수금이 따로 움직이는 양식은 흐름 대조를 생략
   const days = [];
   for (const x of r.rows) {
     const last = days.at(-1);

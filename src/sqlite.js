@@ -97,8 +97,15 @@ export function readSqlite(buffer) {
     return parts.map((s) => s.trim()).filter((s) => s && !/^(primary|unique|constraint|foreign|check)\b/i.test(s))
       .map((s) => { const m = /^(?:"([^"]+)"|\[([^\]]+)\]|`([^`]+)`|(\S+))(.*)$/s.exec(s); return { name: m[1] || m[2] || m[3] || m[4], pk: /integer\s+primary\s+key/i.test(s) }; });
   };
+  const pageCount = dv.getUint32(28);
+  const info = { size: u8.length, pageSize, pageCount, truncated: pageCount > 0 && u8.length < pageCount * pageSize };
   return {
     tables: master.map((m) => m.name),
+    info,
+    columns(name) {
+      const m = master.find((x) => x.name.toLowerCase() === String(name).toLowerCase());
+      return m ? columnsOf(m.sql).map((c) => c.name) : [];
+    },
     read(name) {
       const m = master.find((x) => x.name.toLowerCase() === name.toLowerCase());
       if (!m) return [];
@@ -124,9 +131,28 @@ function kstIso(ms) {
  */
 export function parseMoneyManagerBackup(buffer, fileName = '') {
   const db = readSqlite(buffer);
-  if (!db.tables.includes('INOUTCOME')) return { ok: false, error: '편한가계부 백업 형식(INOUTCOME 테이블)이 아닙니다.', transactions: [] };
-  const assets = new Map(db.read('ASSETS').map((a) => [String(a.uid), a.NIC_NAME || '']));
-  const cats = new Map(db.read('ZCATEGORY').map((c) => [String(c.uid), c]));
+  // 표 이름은 대소문자 무시, 이름이 달라도 거래 표 모양(ZDATE·ZMONEY·DO_TYPE 열)이면 같은 표로 본다
+  // 아이폰(Core Data)판은 표·열 이름이 모두 Z로 시작한다(ZINOUTCOME / ZASSETUID …)
+  const TX = db.tables.find((t) => t.toUpperCase() === 'INOUTCOME')
+    || db.tables.find((t) => { const c = db.columns(t).map((x) => x.toUpperCase()); return ['ZDATE', 'ZMONEY', 'DO_TYPE'].every((k) => c.includes(k)); })
+    || db.tables.find((t) => t.toUpperCase() === 'ZINOUTCOME')
+    || db.tables.find((t) => { const c = db.columns(t).map((x) => x.toUpperCase()); return ['ZDATE', 'ZAMOUNT', 'ZDO_TYPE', 'ZASSETUID'].every((k) => c.includes(k)); });
+  if (!TX) {
+    const i = db.info, sz = `${(i.size / 1048576).toFixed(1)}MB`;
+    const why = i.truncated ? `파일이 끝까지 내려받아지지 않은 것 같습니다(${sz} / 원래 ${(i.pageCount * i.pageSize / 1048576).toFixed(1)}MB). 편한가계부에서 백업 파일을 다시 만들어 드라이브에 올려 주세요.`
+      : !db.tables.length ? `파일 안에서 표를 하나도 찾지 못했습니다(${sz}). 편한가계부에서 백업 파일을 다시 만들어 올려 주세요.`
+      : `이 파일에서 찾은 표: ${db.tables.slice(0, 14).join(', ')}${db.tables.length > 14 ? ` 외 ${db.tables.length - 14}개` : ''}(${sz}). 편한가계부 '백업/복원'에서 만든 .mmbak인지 확인해 주세요.`;
+    return { ok: false, error: `편한가계부 백업 형식(INOUTCOME 표)이 아닙니다. ${why}`, tables: db.tables, info: i, transactions: [] };
+  }
+  const ios = db.columns(TX).some((c) => String(c.name || c).toUpperCase() === 'ZDO_TYPE');
+  // 두 방식을 같은 모양으로 맞춘다: 아이폰판은 날짜가 2001-01-01 기준 '초', 금액은 ZAMOUNT(계좌 기준 ZAMOUNTACCOUNT)
+  const IOS_EPOCH = 978307200;
+  const assets = ios
+    ? new Map(db.read('ZASSET').map((a) => [String(a.ZUID), a.ZNICNAME || '']))
+    : new Map(db.read('ASSETS').map((a) => [String(a.uid), a.NIC_NAME || '']));
+  const cats = ios
+    ? new Map(db.read('ZCATEGORY').map((c) => [String(c.ZUID), { NAME: c.ZNAME, pUid: c.ZPUID }]))
+    : new Map(db.read('ZCATEGORY').map((c) => [String(c.uid), c]));
   const catPath = (uid) => {
     const c = cats.get(String(uid));
     if (!c) return ['미분류', '미분류'];
@@ -137,7 +163,12 @@ export function parseMoneyManagerBackup(buffer, fileName = '') {
   const out = [];
   let skipped = 0, adjust = 0, future = 0;
   const until = Date.now() + 9 * 3600e3; // 예약 입력된 미래 거래는 그날이 되면 반영
-  for (const r of db.read('INOUTCOME')) {
+  for (const raw of db.read(TX)) {
+    const r = ios ? {
+      IS_DEL: raw.ZISDEL, DO_TYPE: raw.ZDO_TYPE, ZDATE: (Number(raw.ZDATE) + IOS_EPOCH) * 1000,
+      AMOUNT_ACCOUNT: raw.ZAMOUNTACCOUNT, ZMONEY: raw.ZAMOUNT, ZCONTENT: raw.ZCONTENT, ZDATA: raw.ZMEMO,
+      assetUid: raw.ZASSETUID, toAssetUid: raw.ZTOASSETUID, ctgUid: raw.ZCATEGORYUID, uid: raw.ZUID,
+    } : raw;
     if (Number(r.IS_DEL) === 1) continue;
     const dt = Number(r.DO_TYPE);
     if (dt === 7 || dt === 8) { adjust++; continue; }
