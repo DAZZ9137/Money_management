@@ -32,10 +32,10 @@ async function loadPrices(force = false) {
   if (S.view === 'invest') renderApp();
 }
 const imNorm = (s) => String(s || '').replace(/보통주|\s|\(.*?\)|㈜/g, '').toUpperCase();
-/** 증권사 PDF 외화 종목 → 시세 파일의 미국 티커. 메리츠는 'TSLA.OQ' 꼴 코드를 주고, 코드가 없으면 ETF쇼핑 거래의 종목명으로 찾는다 */
+/** 증권사 PDF 외화 종목 → 시세 파일의 미국 티커. 메리츠는 'TSLA.OQ'·'VIG.AX' 꼴 코드(거래소 접미사)를 주고, 코드가 없으면 ETF쇼핑 거래의 종목명으로 찾는다 */
 function imUsTicker(P, code, name) {
   const us = P.data.us || {}, c = [];
-  if (code) { const base = String(code).trim().toUpperCase().replace(/\.(OQ|O|N|K|A|AM|PK|P|US)$/, ''); c.push(base, base.replace(/[_.]/g, '-')); }
+  if (code) { const base = String(code).trim().toUpperCase().replace(/\.[A-Z]{1,3}$/, ''); c.push(base, base.replace(/[_.]/g, '-')); }
   const byN = P.usByName?.[imNorm(name)]; if (byN) c.push(String(byN).toUpperCase());
   return c.find((t) => us[t]) || null;
 }

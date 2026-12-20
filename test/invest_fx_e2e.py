@@ -13,6 +13,7 @@ SEED = """async () => { const { S, persist } = window.__sa; const A = 'meritz:30
     base(A, '2026-01-05', 'FX', '환전', 1300000, 1700000),
     base(A, '2026-01-06', 'BUY', '해외주식매수대금', 0, null, { n: '테슬라', c: 'TSLA.OQ', q: 2, p: 429, fa: 858, cur: 'USD' }),
     base(A, '2026-01-06', 'BUY', '해외주식매수대금', 0, null, { n: '없는회사', c: 'ZZZZ.N', q: 1, p: 100, fa: 100, cur: 'USD' }),
+    base(A, '2026-01-07', 'BUY', '해외주식매수대금', 0, null, { n: 'VANGUARD DIVIDEND APPRECIATION', c: 'VIG.AX', q: 2, p: 215, fa: 430, cur: 'USD' }),
     // B: 500만 넣고 490만 환전 → 엔화 종목(환율 자료 없음)만 보유: 평가가 빠져 경고 대상
     base(B, '2026-01-02', 'IN', '이체입금', 5000000, 5000000),
     base(B, '2026-01-05', 'FX', '환전', 4900000, 100000),
@@ -27,10 +28,11 @@ with sync_playwright() as pw:
     p.evaluate(SEED); p.wait_for_selector('#ivr', timeout=30000); p.wait_for_timeout(800)
     v = p.evaluate("""(() => { const P = window.__sa.S.prices.data; const i = P.months.indexOf('2026-01'); const M = window.__sa.investMonthly();
       const a = M.accts.find((x) => x.id.startsWith('meritz')), b = M.accts.find((x) => x.id.startsWith('kiwoom')); const o = a.out.find((x) => x.ym === '2026-01'), ob = b.out.find((x) => x.ym === '2026-01');
-      return { tsla: P.us.TSLA[i], fx: P.fx[i], val: o.val, cash: o.cash, n: o.n, hold: o.hold.map((h) => [h.name, h.mk, h.code, Math.round(h.val)]), miss: a.miss, bTot: ob.val + ob.cash, bN: ob.n, bSkip: b.usSkip }; })()""")
-    exp = 2 * v['tsla'] * v['fx'] + 100 * v['fx']
+      return { tsla: P.us.TSLA[i], vig: P.us.VIG[i], fx: P.fx[i], val: o.val, cash: o.cash, n: o.n, hold: o.hold.map((h) => [h.name, h.mk, h.code, Math.round(h.val)]), miss: a.miss, bTot: ob.val + ob.cash, bN: ob.n, bSkip: b.usSkip }; })()""")
+    exp = 2 * v['tsla'] * v['fx'] + 100 * v['fx'] + 2 * v['vig'] * v['fx']
     check(abs(v['val'] - exp) < 2, f"A 해외 평가 = 테슬라 2주×종가×환율 + 없는회사 100달러×환율(원가) ({v['val']:,.0f} = {exp:,.0f})")
-    check(v['n'] == 2 and v['cash'] == 1700000, f"A 보유 2종목, 예수금 170만 (n={v['n']}, cash={v['cash']})")
+    check(v['n'] == 3 and v['cash'] == 1700000, f"A 보유 3종목, 예수금 170만 (n={v['n']}, cash={v['cash']})")
+    check(any(h[2] == 'VIG' for h in v['hold']), '거래소 접미사가 .AX인 코드(VIG.AX)도 시세 티커로 연결')
     check(any(h[0] == '테슬라' and h[1] == 'US' and h[2] == 'TSLA' for h in v['hold']), '티커 TSLA.OQ → TSLA 시세 연결')
     check('없는회사' in v['miss'], '시세 없는 외화 종목은 원가 평가 목록에 표시')
     check(v['bSkip'] == 1 and v['bN'] == 0 and v['bTot'] == 100000, f"엔화 종목은 평가에서 빼고 예수금만 남음 (skip={v['bSkip']}, 총액={v['bTot']:,.0f})")
