@@ -53,7 +53,8 @@ function series(p,ids){
  o.val=o.tot.map((t,i)=>t-(A?o.cash[i]:0));o.kr=o.val.map((v,i)=>v-o.us[i]);
  o.flow=o.dep.map((d,i)=>i?d-o.dep[i-1]:d);
  o.pl=o.tot.map((t,i)=>i?t-o.tot[i-1]-o.flow[i]:0);
- o.r=o.tot.map((t,i)=>i&&o.tot[i-1]>0?o.pl[i]/o.tot[i-1]:0);
+ // 월 수익률: 전월 말 가치가 10만 원 미만이면 기준이 너무 작아 계산하지 않고, 한 달 ±100%를 넘는 값은 자료 시차로 보고 뺀다(곱해 나가는 값이 터지지 않게)
+ o.r=o.tot.map((t,i)=>{if(!i||o.tot[i-1]<1e5)return 0;const r=o.pl[i]/o.tot[i-1];return Math.abs(r)>1?0:r});
  return o;
 }
 const twr=(s,a,b)=>{let x=1;for(let i=Math.max(a,1);i<=b;i++)x*=1+s.r[i];return(x-1)*100};
@@ -219,7 +220,10 @@ function vSum(d){
  :`${k('전월 말 → 당월 말 평가금액',man(s.tot[i-1])+' → '+man(s.tot[i]),'증감 '+smon(ch),cls(ch),'평가금액')}${k('당월 순매수',smon(s.flow[i]),'매수 − 매도','','월간 순매수')}${k('당월 매매손익 변화',smon(mpl),'순매수 기준 추정',cls(mpl),'누적 매매손익')}${k('당월 실현손익',smon(nR),'매도 '+nS.length+'건',cls(nR),'누적 실현손익')}`}</div>
  <ul class="summ">${A?`<li>${M[i]}월 투자자산은 전월보다 <b>${smon(ch)}원</b> ${ch>=0?'늘었고':'줄었고'}, 그중 순입금이 <b>${smon(s.flow[i])}원</b>, 투자손익이 <b class="${cls(mpl)}">${smon(mpl)}원</b>입니다.</li>`:`<li>${M[i]}월 평가금액은 전월보다 <b>${smon(ch)}원</b> 변했고, 그중 순매수가 <b>${smon(s.flow[i])}원</b>입니다. 예수금·입금 자료가 없어 손익은 순매수 기준 추정입니다.</li>`}${top?`<li>최대 보유 종목 비중은 ${(top.val/val*100).toFixed(1)}% (${top.n})입니다.</li>`:''}<li>설정된 관리 기준이 없어 기준 초과 항목은 판정하지 않았습니다.</li></ul>`);
  const goal=sec('투자 목표 달성 현황 <span class="badge">2단계</span>',['투자 목표'],'','<p class="note" style="margin:0">계좌 등록부에 투자 목적(노후자금·교육자금 등)과 목표 금액을 입력하면 목적별 현재 자산·달성률이 여기에 나옵니다.</p>');
- return heroC+row2+row3+trendChart(p,s,R)+close+groupTable(d,'acct',R,true)+goal;
+ // 넣은 돈은 큰데 평가가 거의 없는 계좌: 자료(해외·다른 통화·누락된 PDF)가 빠졌을 가능성을 알린다
+ const sus=A?d.acc.filter(a=>{const x=p.ser[a.id];return x.dep[b]>=1e6&&x.tot[b]<x.dep[b]*0.3}):[];
+ const warn=sus.length?`<section class="card"><p class="note" style="margin:0"><b class="dn">⚠ 평가 누락 가능</b> 넣은 돈에 비해 평가가 30% 미만인 계좌가 있습니다. 손실이 아니라 자료가 빠진 것일 수 있습니다: ${sus.map(a=>`${String(a.name).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}(순입금 ${man(p.ser[a.id].dep[b])} → 평가 ${man(p.ser[a.id].tot[b])})`).join(', ')}. 해외·외화 보유분이나 그 계좌의 최근 거래내역 PDF를 확인해 주세요.</p></section>`:'';
+ return heroC+warn+row2+row3+trendChart(p,s,R)+close+groupTable(d,'acct',R,true)+goal;
 }
 // ───────── 명의자별 · 계좌별 · 계좌 유형별 ─────────
 function groups(d,key,R){
@@ -356,6 +360,8 @@ function vRisk(d){
 function calcBox(){const A=P[S.who].grade==='A';return`<details class="card calc"><summary>이 화면의 계산 기준과 주의사항</summary><ul>
 <li>평가금액 = 보유수량 × 월말 종가(미국은 × 월말 환율). 매입금액 = 남은 수량 × 평균매입단가(이동평균).</li>
 <li>평가수익률 = 평가손익 ÷ 매입금액. 미국 종목은 원화 기준(환율 변동 포함).</li>
+<li>증권사 PDF의 미국 종목은 시세 파일에 티커가 있으면 종가로, 없으면 산 달러 금액 × 환율로(원가 평가) 넣습니다. 달러 외 통화는 뺍니다.</li>
+<li>월 수익률은 전월 말 가치가 10만 원 미만이거나 한 달 ±100%를 넘으면 자료 시차로 보고 0으로 둡니다(기간 수익률이 터지는 것을 막기 위한 것).</li>
 <li>${A?'투자손익 = 기말 투자자산 − 기초 투자자산 − 외부 순입금. 본인 타 계좌에서 들어온 돈은 외부 입금으로 보되 표시를 남깁니다.':'이 계좌들은 B등급(매매 기록만)입니다. 예수금·입출금·배당·비용이 필요한 지표는 계산하지 않고 이유를 표시합니다.'}</li>
 <li>조회 기간: 월 단위 화면은 시작 월 말 ~ 종료 월 말, 매매 이력은 거래일 기준. 보유 종목·위험관리는 기준일 시점 값.</li>
 </ul></details>`}

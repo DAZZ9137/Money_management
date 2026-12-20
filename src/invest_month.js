@@ -32,6 +32,13 @@ async function loadPrices(force = false) {
   if (S.view === 'invest') renderApp();
 }
 const imNorm = (s) => String(s || '').replace(/보통주|\s|\(.*?\)|㈜/g, '').toUpperCase();
+/** 증권사 PDF 외화 종목 → 시세 파일의 미국 티커. 메리츠는 'TSLA.OQ' 꼴 코드를 주고, 코드가 없으면 ETF쇼핑 거래의 종목명으로 찾는다 */
+function imUsTicker(P, code, name) {
+  const us = P.data.us || {}, c = [];
+  if (code) { const base = String(code).trim().toUpperCase().replace(/\.(OQ|O|N|K|A|AM|PK|P|US)$/, ''); c.push(base, base.replace(/[_.]/g, '-')); }
+  const byN = P.usByName?.[imNorm(name)]; if (byN) c.push(String(byN).toUpperCase());
+  return c.find((t) => us[t]) || null;
+}
 const imPx = (P, mk, code, ym) => { const i = P.idx[ym]; if (i == null) return null; const row = mk === 'US' ? P.data.us[code] : P.data.kr[code]; return row?.[i] ?? null; };
 const imFx = (P, ym) => { const i = P.idx[ym]; let v = i == null ? null : P.data.fx[i]; for (let k = i; v == null && k > 0; k--) v = P.data.fx[k - 1]; return v; };
 const imMonths = (from, to) => { const a = []; for (let m = from; m <= to; m = addMonths(m, 1)) a.push(m); return a; };
@@ -127,7 +134,18 @@ function pdfAcctSeries(P, rows, acct, flags) {
     const hold = [];
     for (const p of a.positions) {
       if (!(p.qty > 0)) continue;
-      if (p.cur && p.cur !== 'KRW') { usSkip++; continue; }
+      if (p.cur && p.cur !== 'KRW') {
+        // 외화 종목: 달러만 환산한다. 시세 파일에 티커가 있으면 종가 × 환율, 없으면 산 외화금액 × 환율(원가 평가)
+        const fx = p.cur === 'USD' ? imFx(P, ym) || P.data.fx.find((x) => x) : null; // 시세 파일 이전 달은 가장 이른 환율로 어림
+        if (!fx) { usSkip++; continue; }
+        const tk = imUsTicker(P, p.code, p.name);
+        const pxU = tk ? imPx(P, 'US', tk, ym) : null;
+        const costK = p.cost * fx, v = pxU == null ? costK : pxU * p.qty * fx;
+        if (pxU == null) miss.add(p.name);
+        n++; cost += costK; val += v;
+        hold.push({ mk: 'US', code: tk || null, name: p.name, q: p.qty, cost: costK, px: pxU, val: v });
+        continue;
+      }
       n++; cost += p.cost;
       const code = p.code ? String(p.code).replace(/^A/, '') : P.byName[imNorm(p.name)];
       let q = p.qty;
@@ -189,6 +207,8 @@ function investMonthly() {
   const st = S.store, b = st.broker, E = st.etf;
   const key = [P.at, b.rows.length, b.files.length, JSON.stringify(b.flags).length, E?.at || ''].join('|');
   if (S.imCache?.key === key) return S.imCache.v;
+  P.usByName = {};
+  for (const a of E?.accts || []) for (const t of a.trades || []) if (t.mk === 'US' && t.code && t.n) P.usByName[imNorm(t.n)] ??= t.code;
   const accts = [];
   for (const acct of [...new Set(b.rows.map((x) => x.acct))]) {
     const s = pdfAcctSeries(P, b.rows, acct, b.flags);
@@ -657,7 +677,7 @@ function investMonthHtml() {
     ${s.inOwner.map((a) => { const o = a.out.at(-1); return `<tr><td>${esc(a.name)}</td><td>${esc(a.owner)}</td><td>${esc(a.src)}</td><td class="nowrap">${ym(a.out[0].ym)}~${ym(o.ym)}</td><td>${man(o.cost)}</td><td>${man(o.val)}</td><td class="${tone(o.val - o.cost)}">${sPct(imPct(o.val, o.cost))}</td></tr>`; }).join('')}
     </tbody></table></div>
     ${sel.some((a) => a.miss.length) ? `<p class="warn small">월말 종가를 찾지 못해 매입원금으로 대신 넣은 종목: ${esc([...new Set(sel.flatMap((a) => a.miss))].join(', '))}</p>` : ''}
-    ${sel.some((a) => a.usSkip) ? '<p class="muted small">증권사 PDF의 외화 종목(미국 주식)은 종목코드가 없어 이 화면에서 뺐습니다.</p>' : ''}
+    ${sel.some((a) => a.usSkip) ? '<p class="muted small">증권사 PDF의 달러가 아닌 외화 종목은 환율 자료가 없어 이 화면에서 뺐습니다.</p>' : ''}
     ${(st.etf?.warn || []).length && sel.some((a) => a.src === 'ETF쇼핑') ? `<p class="warn small">ETF쇼핑 자료 점검: ${st.etf.warn.map(esc).join(' / ')}</p>` : ''}</details>`;
   const how = `<details class="card calc-box"><summary>이 숫자는 이렇게 계산합니다</summary><ul class="small">
     <li>평가금액 = 말일 보유 수량 × 그달 마지막 거래일 종가. 미국 종목은 달러 종가 × 그달 말 원/달러 환율.</li>
