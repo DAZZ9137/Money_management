@@ -2687,7 +2687,7 @@ function parseMeritz(pages) {
       } else if (/^해외주식(매수|매도)대금$/.test(base)) {
         o.k = base.replace('대금', ''); o.q = rec.q || 0; o.p = rec.L2p || 0; o.fa = rec.a || 0; o.f = rec.f || 0;
       } else if (/^해외주식(매수|매도)$/.test(base)) {
-        o.k = base === '해외주식매수' ? '주식매수출금' : '주식매도입금'; o.q = rec.q || 0; o.p = rec.L2p || 0;
+        o.k = base === '해외주식매수' ? '주식매수출금' : '주식매도입금'; o.q = rec.q || 0; o.p = rec.L2p || 0; o._amt = rec.a || 0; // 매매대금 행이 없는 날은 이 행이 거래의 유일한 기록이다(아래에서 매매로 복원)
       } else if (/^주식(매수|매도)$/.test(base)) {
         o.k = base; o.q = rec.q || 0; o.p = rec.L2p || 0; o.a = rec.a || 0; o.f = rec.f || 0; o.x = rec.L2x || 0;
       } else if (/^배당금(입금)?$/.test(base)) {
@@ -2705,11 +2705,32 @@ function parseMeritz(pages) {
       i += 1;
     }
   }
+  // 메리츠는 날에 따라 '해외주식 매수/매도대금' 행 없이 '해외주식 매수/매도' 한 줄(수량·단가·외화금액)만 남긴다 → 같은 날·같은 종목·같은 방향의 매매 행이 모자란 만큼 결제 행으로 매매를 복원한다
+  const tradeQ = new Map();
+  for (const x of rows) if (/^해외주식(매수|매도)$/.test(x.k)) { const g = `${x.d}|${x.k}|${tickerBase(x.c)}`; tradeQ.set(g, (tradeQ.get(g) || 0) + x.q); }
+  let restored = 0;
+  const out = [];
+  for (const x of rows) {
+    if (x._amt != null) {
+      const side = x.k === '주식매수출금' ? '매수' : '매도', k = `해외주식${side}`, g = `${x.d}|${k}|${tickerBase(x.c)}`;
+      const rem = tradeQ.get(g) || 0;
+      if (x.cur !== 'KRW' && x.q > 0 && x._amt > 0) {
+        if (rem >= x.q - 1e-9) tradeQ.set(g, rem - x.q);
+        else { out.push({ d: x.d, n: x.n, c: x.c, cur: x.cur, q: x.q, p: x.p, a: 0, f: 0, x: 0, fa: x._amt, bal: null, k }); restored++; }
+      }
+      delete x._amt;
+    }
+    out.push(x);
+  }
+  rows.length = 0; rows.push(...out);
   const notes = [];
+  if (restored) notes.push(`해외 거래 ${restored}건은 매매대금 행 없이 결제 행만 있어, 결제 행의 수량·금액으로 매매를 복원했습니다.`);
   const rp = rows.filter((x) => /RP/.test(x.k)).length;
   if (rp) notes.push(`슈퍼365 RP 자동 매수·매도 ${rp}건은 예수금 이동이라 집계에서 제외했고, 예수금 잔액에는 RP 원금을 더했습니다(RP 이자 ${nfWon(rpInterest)}원은 반영하지 않음).`);
   return { broker: 'meritz', acct, holder, ...period, rows, notes };
 }
+/** 해외 종목코드의 거래소 접미사(.OQ·.N·.NY·.AX 등)를 뗀 기본 티커 — 같은 종목이 상장 시장을 옮겨도 하나로 본다 */
+const tickerBase = (c) => String(c || '').replace(/\.[A-Z]{1,3}$/, '');
 const nfWon = (n) => Math.round(n || 0).toLocaleString('ko-KR');
 
 // ───────── 파일 단위 검증 ─────────
@@ -2822,7 +2843,7 @@ function analyzeBroker(rows, { flags = {}, opening = {}, trace = null } = {}) {
     const ipo = new Map(); // code|name → 불입−환불+수수료
     const keyOf = (x) => {
       const nn = normName(x.n);
-      if (x.c) { if (nn) codeOf.set(nn, x.c); return x.c; }
+      if (x.c) { const c = x.cur && x.cur !== 'KRW' ? tickerBase(x.c) : x.c; if (nn) codeOf.set(nn, c); return c; }
       return codeOf.get(nn) || nn;
     };
     for (const o of opening[acct] || []) pos.set(normName(o.name), { name: o.name, qty: o.qty, cost: o.cost, cur: o.cur || 'KRW' });
@@ -3697,7 +3718,7 @@ const basisNote = (text) => `<p class="muted small basis">${text} ${whyBtn('basi
 
 // 셀프자산관리 UI — PIN 잠금, 데이터 넣기(편한가계부 백업·엑셀, 뱅크샐러드), 암호화 저장, 드라이브 동기화, 화면
 
-const APP_VERSION = '1.1.3';
+const APP_VERSION = '1.1.4';
 const LOGO = `<svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#1f4d3a"/><g transform="translate(256 256) scale(0.928) translate(-262.5 -296.5)"><rect x="104" y="250" width="80" height="96" rx="18" fill="#f6f5f2" opacity=".55"/><rect x="212" y="176" width="80" height="170" rx="18" fill="#f6f5f2" opacity=".8"/><rect x="320" y="96" width="80" height="250" rx="18" fill="#f6f5f2" opacity="1"/><g transform="rotate(-6 256 384)"><rect x="100.0" y="320.0" width="336" height="164" rx="21.3" fill="#c9962e"/><rect x="88.0" y="302.0" width="336" height="164" rx="21.3" fill="#f2c14e"/><rect x="101.0" y="315.0" width="310" height="138" rx="12.8" fill="none" stroke="#1f4d3a" stroke-opacity=".3" stroke-width="6"/><circle cx="256" cy="384" r="50.8" fill="#1f4d3a"/><g fill="none" stroke="#f2c14e" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="8.1" d="M234.2 364.7 L245.1 403.3 L256.0 372.8 L266.9 403.3 L277.8 364.7"/><path stroke-width="5.0" d="M227.3 379.0 H284.7 M227.3 389.0 H284.7"/></g><circle cx="135.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/><circle cx="377.0" cy="384" r="12.3" fill="#1f4d3a" fill-opacity=".4"/></g></g></svg>`;
 const AUTO_LOCK_MS = 5 * 60 * 1000;
 const PBKDF2_ITER = 210000;

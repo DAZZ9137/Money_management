@@ -362,7 +362,7 @@ function parseMeritz(pages) {
       } else if (/^해외주식(매수|매도)대금$/.test(base)) {
         o.k = base.replace('대금', ''); o.q = rec.q || 0; o.p = rec.L2p || 0; o.fa = rec.a || 0; o.f = rec.f || 0;
       } else if (/^해외주식(매수|매도)$/.test(base)) {
-        o.k = base === '해외주식매수' ? '주식매수출금' : '주식매도입금'; o.q = rec.q || 0; o.p = rec.L2p || 0;
+        o.k = base === '해외주식매수' ? '주식매수출금' : '주식매도입금'; o.q = rec.q || 0; o.p = rec.L2p || 0; o._amt = rec.a || 0; // 매매대금 행이 없는 날은 이 행이 거래의 유일한 기록이다(아래에서 매매로 복원)
       } else if (/^주식(매수|매도)$/.test(base)) {
         o.k = base; o.q = rec.q || 0; o.p = rec.L2p || 0; o.a = rec.a || 0; o.f = rec.f || 0; o.x = rec.L2x || 0;
       } else if (/^배당금(입금)?$/.test(base)) {
@@ -380,11 +380,32 @@ function parseMeritz(pages) {
       i += 1;
     }
   }
+  // 메리츠는 날에 따라 '해외주식 매수/매도대금' 행 없이 '해외주식 매수/매도' 한 줄(수량·단가·외화금액)만 남긴다 → 같은 날·같은 종목·같은 방향의 매매 행이 모자란 만큼 결제 행으로 매매를 복원한다
+  const tradeQ = new Map();
+  for (const x of rows) if (/^해외주식(매수|매도)$/.test(x.k)) { const g = `${x.d}|${x.k}|${tickerBase(x.c)}`; tradeQ.set(g, (tradeQ.get(g) || 0) + x.q); }
+  let restored = 0;
+  const out = [];
+  for (const x of rows) {
+    if (x._amt != null) {
+      const side = x.k === '주식매수출금' ? '매수' : '매도', k = `해외주식${side}`, g = `${x.d}|${k}|${tickerBase(x.c)}`;
+      const rem = tradeQ.get(g) || 0;
+      if (x.cur !== 'KRW' && x.q > 0 && x._amt > 0) {
+        if (rem >= x.q - 1e-9) tradeQ.set(g, rem - x.q);
+        else { out.push({ d: x.d, n: x.n, c: x.c, cur: x.cur, q: x.q, p: x.p, a: 0, f: 0, x: 0, fa: x._amt, bal: null, k }); restored++; }
+      }
+      delete x._amt;
+    }
+    out.push(x);
+  }
+  rows.length = 0; rows.push(...out);
   const notes = [];
+  if (restored) notes.push(`해외 거래 ${restored}건은 매매대금 행 없이 결제 행만 있어, 결제 행의 수량·금액으로 매매를 복원했습니다.`);
   const rp = rows.filter((x) => /RP/.test(x.k)).length;
   if (rp) notes.push(`슈퍼365 RP 자동 매수·매도 ${rp}건은 예수금 이동이라 집계에서 제외했고, 예수금 잔액에는 RP 원금을 더했습니다(RP 이자 ${nfWon(rpInterest)}원은 반영하지 않음).`);
   return { broker: 'meritz', acct, holder, ...period, rows, notes };
 }
+/** 해외 종목코드의 거래소 접미사(.OQ·.N·.NY·.AX 등)를 뗀 기본 티커 — 같은 종목이 상장 시장을 옮겨도 하나로 본다 */
+export const tickerBase = (c) => String(c || '').replace(/\.[A-Z]{1,3}$/, '');
 const nfWon = (n) => Math.round(n || 0).toLocaleString('ko-KR');
 
 // ───────── 파일 단위 검증 ─────────
@@ -497,7 +518,7 @@ export function analyzeBroker(rows, { flags = {}, opening = {}, trace = null } =
     const ipo = new Map(); // code|name → 불입−환불+수수료
     const keyOf = (x) => {
       const nn = normName(x.n);
-      if (x.c) { if (nn) codeOf.set(nn, x.c); return x.c; }
+      if (x.c) { const c = x.cur && x.cur !== 'KRW' ? tickerBase(x.c) : x.c; if (nn) codeOf.set(nn, c); return c; }
       return codeOf.get(nn) || nn;
     };
     for (const o of opening[acct] || []) pos.set(normName(o.name), { name: o.name, qty: o.qty, cost: o.cost, cur: o.cur || 'KRW' });
