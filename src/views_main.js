@@ -517,7 +517,7 @@ function viewEtc(main) {
 
 // ───────── 점검·전략 ─────────
 function viewCheck(main) {
-  const items = [['issues', '점검·알림'], ['future', '미래 전망']];
+  const items = [['issues', '점검·알림'], ['verify', '확인할 항목'], ['future', '미래 전망']];
   if (S.store.bsLedger.length) items.push(['review', '뱅샐 분류 점검'], ['guide', '분류 가이드']);
   const { cur, el } = tabShell(main, 'check', '점검·전략', items);
   if (cur === 'issues') {
@@ -525,8 +525,54 @@ function viewCheck(main) {
     const list = snapSummaries().map((x) => ({ ...x, sum: applyScope(x.sum) }));
     if (list.length > 1) { const { r, w } = netWorthPeriod(list, 'check'); el.insertAdjacentHTML('beforeend', `<h2 class="sec-title">기간 재무 변화</h2>${periodBar(r, { units: false })}${netWorthChangeHtml(r, w, BS_GROUPS.filter((g) => assetScope().groups.includes(g)))}`); }
   }
+  else if (cur === 'verify') viewVerify(el);
   else if (cur === 'future') viewOutlook(el, 'future');
   else { S.ui.rvMode = cur === 'guide' ? 'guide' : 'todo'; viewReview(el); }
+}
+
+// ───────── 점검 · 확인할 항목 (증권사 자료가 앱에 제대로 들어왔는지 사용자가 직접 대조) ─────────
+function viewVerify(el) {
+  const b = S.store.broker;
+  const steps = `<section class="card"><h2>이 순서로 확인하세요</h2>
+    <ol class="plan small">
+      <li><b>자료 다시 불러오기:</b> 설정 → 드라이브 자료의 <b>드라이브 자료 전부 다시 불러오기</b>를 한 번 누릅니다(앱이 새로워지면 예전에 못 읽은 파일을 다시 시도합니다).</li>
+      <li><b>총 투자자산 대조:</b> 투자 → 요약의 <b>총 투자자산</b>을 ETF쇼핑 포트폴리오 합계, 뱅크샐러드 투자 합계와 비교합니다. 세 값이 몇 %p 안에서 비슷하면 정상입니다.</li>
+      <li><b>평가 누락 경고:</b> 투자 요약에 <b>⚠ 평가 누락 가능</b> 카드가 남아 있으면, 아래 표에서 해당 계좌의 읽은 기간과 보유 종목 수를 확인하고 증권사 앱의 실제 잔고와 맞춰 봅니다.</li>
+      <li><b>해외 계좌:</b> 미래에셋 해외 계좌(…9660·…8160·…2480 등)의 보유 종목이 증권사 앱의 해외 잔고와 같은지 봅니다. 수량이 다르면 해당 연도 PDF가 빠졌는지 확인합니다.</li>
+      <li><b>이전 거래 없는 매도:</b> 아래 표에 건수가 있는 계좌는 매입 기록이 이 앱에 없는 종목을 판 것입니다. 예전 연도 거래내역 PDF를 드라이브에 더 넣으면 줄어듭니다.</li>
+    </ol></section>`;
+  if (!b.rows.length) { el.innerHTML = `<p class="muted small">증권사 PDF가 아직 들어오지 않았습니다. 설정에서 드라이브 자료를 불러오면 계좌별 점검표가 나옵니다.</p>${steps}`; return; }
+  const A = brokerAnalysis();
+  const latest = Object.values(A.accts).map((a) => a.last || '').sort().at(-1) || '';
+  const daysBefore = (d) => (d && latest ? Math.round((new Date(latest) - new Date(d)) / 864e5) : 0);
+  const rowsOf = {};
+  for (const x of b.rows) (rowsOf[x.acct] ||= []).push(x);
+  const trivial = /소액이체인증|온주전환|티커변경|세금환급/;
+  const lines = Object.keys(A.accts).sort().map((k) => {
+    const a = A.accts[k], rs = rowsOf[k] || [];
+    const dep = Object.values(a.months).reduce((t, m) => t + (m.inExt || 0) + (m.inInt || 0) - (m.outExt || 0) - (m.outInt || 0), 0);
+    const hold = a.positions.length, valued = a.positions.filter((p) => !p.cur || p.cur === 'KRW' || p.cur === 'USD').length;
+    const other = rs.filter((x) => x.t === 'OTHER' && !trivial.test(x.k));
+    const flags = [];
+    if (dep >= 1e6 && !valued) flags.push(['neg', '평가 누락 가능 — 넣은 돈은 있는데 평가할 보유 종목이 없음']);
+    if (a.uncovered.length) flags.push(['neg', `이전 거래 없는 매도 ${a.uncovered.length}건`]);
+    if (other.length) flags.push(['neg', `분류 못 한 거래 ${other.length}건(${[...new Set(other.map((x) => x.k))].slice(0, 3).map(esc).join(', ')})`]);
+    if (daysBefore(a.last) > 45) flags.push(['', `자료가 ${a.last}까지 — 최신(${latest})보다 ${daysBefore(a.last)}일 이전`]);
+    const cur = a.positions.filter((p) => p.cur && p.cur !== 'KRW');
+    if (cur.some((p) => p.cur !== 'USD')) flags.push(['', '달러가 아닌 외화 종목 포함 — 평가에서 제외됨']);
+    return `<tr><td class="l"><b>${esc(brAcctName(k))}</b><div class="muted small">${a.first || ''} ~ ${a.last || ''} · 거래 ${rs.length.toLocaleString('ko-KR')}건</div></td>
+      <td>${hold}종목${cur.length ? `<div class="muted small">해외 ${cur.length}</div>` : ''}</td><td>${won(dep)}</td>
+      <td class="l">${flags.length ? flags.map(([c, t]) => `<span class="pill ${c}">${t}</span>`).join(' ') : '<span class="pill on">이상 없음</span>'}</td></tr>`;
+  }).join('');
+  el.innerHTML = `${steps}
+  <section class="card"><h2>계좌별 점검표</h2>
+    <p class="muted small">앱이 읽은 증권사 PDF 기준입니다. 순입금에는 같은 증권사 안의 내부 이체도 포함됩니다.</p>
+    <div class="scroll"><table class="tbl num"><thead><tr><th class="l">계좌</th><th>보유</th><th>순입금</th><th class="l">점검 결과</th></tr></thead><tbody>${lines}</tbody></table></div></section>
+  <section class="card"><h2>알려진 한계</h2><ul class="plan small">
+    <li>시세 파일에 없는 종목은 산 가격(원가)으로 평가합니다. 화면의 "원가로 평가한 종목" 목록에 나옵니다.</li>
+    <li>달러가 아닌 외화(엔화 등) 종목과 달러 예수금은 총 투자자산에 넣지 않습니다.</li>
+    <li>해외 종목의 원화 원가는 산 날이 아니라 그 달 환율로 환산해 어림합니다.</li>
+    <li>메리츠 RP 이자는 반영하지 않습니다.</li></ul></section>`;
 }
 
 const propKey2 = (s) => String(s || '').replace(/\s+/g, '');

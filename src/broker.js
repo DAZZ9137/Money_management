@@ -111,6 +111,10 @@ export function classify(kind, { cp = '', cpOwn = false, broker } = {}) {
   if (/^주식매수출금$|^주식매도입금$/.test(k)) return { t: 'SETTLE' };
   if (/^주식매수입고$/.test(k)) return { t: 'BUY' };
   if (/^주식매도출고$/.test(k)) return { t: 'SELL' };
+  // 미래에셋 해외 계좌: 해외주식·소수 해외주식 매매는 '…매수입고'·'…매도출고'로 기록된다(대금은 달러 예수금 행이 따로 있다)
+  if (/^(소수)?해외(주식)?매수입고$/.test(k)) return { t: 'BUY' };
+  if (/^(소수)?해외(주식)?매도출고$/.test(k)) return { t: 'SELL' };
+  if (/^(소수)?해외(주식)?대체입고$/.test(k)) return { t: 'CORP_IN' };
   if (/환전|외화매수|외화매도/.test(k) && !/주식/.test(k)) return { t: 'FX' };
   if (/공모.*(불입|청약대금)|청약.*대금출금/.test(k)) return { t: 'IPO_PAY' };
   if (/환불/.test(k)) return { t: 'IPO_REF' };

@@ -110,6 +110,10 @@ eq('원가 없는 매도 기록', un.accts['kiwoom:x'].uncovered.map((u) => [u.n
 eq('분류: 원화대용', classify('원화대용지정출금').t, 'SWEEP');
 eq('분류: 타 증권사 본인 계좌 = 내부', classify('이체입금', { cp: 'KB증권', cpOwn: true }).scope, 'int');
 eq('분류: 은행 = 외부', classify('이체입금', { cp: '우리은행', cpOwn: true }).scope, 'ext');
+eq('분류: 미래에셋 해외 매수입고·소수 매수입고 = 매수', ['해외주식매수입고', '소수해외매수입고'].map((k) => classify(k).t), ['BUY', 'BUY']);
+eq('분류: 미래에셋 해외 매도출고·소수 매도출고 = 매도', ['해외주식매도출고', '소수해외매도출고'].map((k) => classify(k).t), ['SELL', 'SELL']);
+eq('분류: 소수 해외 대체입고 = 입고', classify('소수해외대체입고').t, 'CORP_IN');
+eq('분류: 해외 주식 매수 달러 출금은 입출금으로 남음(금액 0)', classify('해외주식매수출금').t, 'OUT');
 eq('분류: 출처 없음 = 외부(가정)', [classify('이체입금(지급결제)').scope, classify('이체입금(지급결제)').guess], ['ext', true]);
 eq('분류: 세금외화매도 = 환전', classify('세금외화매도').t, 'FX');
 

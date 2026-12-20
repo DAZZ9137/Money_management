@@ -42,6 +42,15 @@ with sync_playwright() as pw:
     import re
     big = re.findall(r'[+−-]?\d{4,}(?:,\d{3})*(?:\.\d+)?%', t)
     check(not big, f'비정상적으로 큰 수익률 없음 {big[:3]}')
+    p.evaluate("(() => { window.__sa.S.view = 'check'; (window.__sa.S.ui.sub ||= {}).check = 'verify'; window.__sa.renderApp(); })()")
+    p.wait_for_selector('#sub .card', timeout=10000); p.wait_for_timeout(300)
+    vt = p.inner_text('#sub')
+    check('확인할 항목' in p.inner_text('.tab-head') and '드라이브 자료 전부 다시 불러오기' in vt, '점검 > 확인할 항목 탭에 순서 안내 표시')
+    check('계좌별 점검표' in vt and '메리츠증권 30…9999' in vt and '키움증권' in vt, '계좌별 점검표에 두 계좌 표시')
+    rowA = [r for r in vt.split('\n') if '메리츠증권 30…9999' in r]
+    check('평가 누락 가능' in vt.split('키움증권')[-1] and '달러가 아닌 외화' in vt, '엔화 계좌는 평가 누락·달러 외 통화 경고')
+    check(not any('평가 누락 가능' in r for r in rowA), '정상 계좌는 평가 누락 경고 없음')
+    p.screenshot(path=f'{OUT}/verify_tab.png', full_page=True)
     p.screenshot(path=f'{OUT}/invest_fx.png', full_page=True)
     b.close()
 print('ERRORS:', errors or '없음'); print('모두 통과' if not fails and not errors else f'실패 {len(fails)}')
