@@ -547,7 +547,7 @@ function viewVerify(el) {
   const daysBefore = (d) => (d && latest ? Math.round((new Date(latest) - new Date(d)) / 864e5) : 0);
   const rowsOf = {};
   for (const x of b.rows) (rowsOf[x.acct] ||= []).push(x);
-  const trivial = /소액이체인증|온주전환|티커변경|세금환급/;
+  const trivial = /소액이체인증|온주전환|티커변경|세금환급|종목교체|원화주문/;
   const lines = Object.keys(A.accts).sort().map((k) => {
     const a = A.accts[k], rs = rowsOf[k] || [];
     const dep = Object.values(a.months).reduce((t, m) => t + (m.inExt || 0) + (m.inInt || 0) - (m.outExt || 0) - (m.outInt || 0), 0);

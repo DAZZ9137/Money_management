@@ -115,6 +115,8 @@ export function classify(kind, { cp = '', cpOwn = false, broker } = {}) {
   if (/^(소수)?해외(주식)?매수입고$/.test(k)) return { t: 'BUY' };
   if (/^(소수)?해외(주식)?매도출고$/.test(k)) return { t: 'SELL' };
   if (/^(소수)?해외(주식)?대체입고$/.test(k)) return { t: 'CORP_IN' };
+  if (/^이벤트입고$/.test(k)) return { t: 'CORP_IN' };            // 이벤트로 받은 무료 주식(원가 0)
+  if (/분배금/.test(k) && !/세금|출금/.test(k)) return { t: 'DIV' };  // ETF 분배금·수익분배금은 입금(원금)이 아니라 배당
   if (/환전|외화매수|외화매도/.test(k) && !/주식/.test(k)) return { t: 'FX' };
   if (/공모.*(불입|청약대금)|청약.*대금출금/.test(k)) return { t: 'IPO_PAY' };
   if (/환불/.test(k)) return { t: 'IPO_REF' };
@@ -124,6 +126,7 @@ export function classify(kind, { cp = '', cpOwn = false, broker } = {}) {
   if (/병합|분할|감자|권리/.test(k) && /출고/.test(k)) return { t: 'CORP_OUT' };
   if (/배당/.test(k)) return { t: 'DIV' };
   if (/이용료|이자/.test(k) && /입금/.test(k) && !/세금/.test(k)) return { t: 'INT' };
+  if (/예탁금이용료/.test(k) && !/세금|출금/.test(k)) return { t: 'INT' };      // 외화예탁금이용료 등 '입금' 글자가 없는 표기
   if (/세금/.test(k) && /출금/.test(k)) return { t: 'TAX' };
   if (/(매수)$/.test(k) && !/외화/.test(k)) return { t: 'BUY' };
   if (/(매도)$/.test(k) && !/외화/.test(k)) return { t: 'SELL' };

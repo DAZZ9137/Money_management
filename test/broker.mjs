@@ -186,5 +186,13 @@ const sga = Object.values(sg.accts)[0];
 eq('종목코드 접미사가 바뀌어도 매도가 매입에 연결(미커버 0·보유 0)', [sga.uncovered.length, sga.positions.length], [0, 0]);
 eq('접미사가 달라도 실현손익 계산(달러)', Math.round(sga.stocks[0].realized * 100) / 100, 0.38);
 
+eq('분류: 이벤트입고 = 입고(원가 0)', classify('이벤트입고').t, 'CORP_IN');
+eq('분류: 분배금은 입금(원금)이 아니라 배당', ['결산분배금', '수익분배금입금', 'ETF/상장클래스분배금입금'].map((k) => classify(k).t), ['DIV', 'DIV', 'DIV']);
+eq('분류: 외화예탁금이용료 = 이자', [classify('외화예탁금이용료').t, classify('예탁금이용료입금').t], ['INT', 'INT']);
+eq('분류: 분배금 관련 세금 출금은 배당이 아님', classify('분배금세금출금').t === 'DIV', false);
+const ev = analyzeBroker([{ id: 'e1', acct: 'x:2', d: '2024-08-22', t: 'CORP_IN', k: '이벤트입고', n: '아이온큐', c: null, q: 2, p: 0, a: 0, f: 0, x: 0, fa: 0, cur: 'USD', seq: 0 }, { id: 'e2', acct: 'x:2', d: '2024-11-08', t: 'SELL', k: '매도', n: '아이온큐', c: null, q: 2, p: 17, a: 0, f: 0, x: 0, fa: 33.8, cur: 'USD', seq: 1 }]);
+const eva = Object.values(ev.accts)[0];
+eq('이벤트로 받은 주식을 팔아도 이전 거래 없는 매도로 남지 않음', [eva.uncovered.length, eva.positions.length], [0, 0]);
+
 console.log(fail ? `\n${fail}개 실패` : '\n모두 통과');
 process.exit(fail ? 1 : 0);
